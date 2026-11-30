@@ -1,0 +1,63 @@
+# Мир, в котором работает погода и снег
+world: world
+
+snow:
+  # Максимум слоёв снега в одном блоке (1-8)
+  max-layers: 4
+  # Биомы, где снег ложится (без minecraft:)
+  snowy-biomes:
+    - snowy_plains
+    - ice_spikes
+    - snowy_taiga
+    - snowy_slopes
+    - grove
+    - frozen_peaks
+    - jagged_peaks
+    - frozen_river
+    - snowy_beach
+    - frozen_ocean
+    - deep_frozen_ocean
+  normal:
+    radius: 24
+    columns: 14
+  big:
+    radius: 28
+    columns: 36
+  thaw:
+    radius: 24
+    columns: 14
+
+events:
+  # Длительность каждого события (снегопад, оттепель, буря) — случайно между min и max, сек
+  duration-min-seconds: 180
+  duration-max-seconds: 1200
+  # За сколько секунд до старта придёт уведомление (60, 300 или 600)
+  forecast-seconds: 300
+  # Время до старта события с прогнозом: случайно между min и max (сек)
+  start-delay-min-seconds: 180
+  start-delay-max-seconds: 1200
+  random-enabled: true
+  random-interval-seconds: 1200
+  random-chance-percent: 35
+  # Какие события могут выпасть случайно: SNOWFALL, THAW, BLIZZARD
+  random-pool:
+    - SNOWFALL
+    - THAW
+    - BLIZZARD
+
+cold:
+  # Холод во время снежной бури
+  enabled: true
+  only-blizzard: true
+  outdoor-radius: 5
+  room-heat-radius: 12
+  room-wall-ray: 10
+  slowness-with-few-pieces: true
+
+chat:
+  # Префикс [SMS] перед сообщениями (меняется командой /winter sms on|off)
+  sms-prefix: true
+
+bossbar:
+  # Полоса с отсчётом до события и во время него (вместе с чатом)
+  enabled: true

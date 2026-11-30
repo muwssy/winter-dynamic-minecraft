@@ -1,0 +1,12 @@
+name: WinterDynamic
+version: "1"
+main: dev.winterdynamic.WinterDynamic
+api-version: '26.3'
+description: Снегопад, снежные бури и оттепель с прогнозом погоды.
+permissions:
+  winterdynamic.use:
+    description: Открыть меню погоды
+    default: true
+  winterdynamic.admin:
+    description: Менять погоду, события и настройки
+    default: op
