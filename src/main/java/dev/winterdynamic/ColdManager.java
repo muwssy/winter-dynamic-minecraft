@@ -177,6 +177,7 @@ public final class ColdManager implements Listener {
         }
         boolean measuring = instrument.held(p);
         Reading r = read(p,true);
+        if (measuring) instrument.update(p,r.degrees);
         Sample sample = r.sample;
         double air = r.felt;
         if (effects && r.outside) atmosphere(p,weather.getMode()==WeatherManager.Mode.BLIZZARD);

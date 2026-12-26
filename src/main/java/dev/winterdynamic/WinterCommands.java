@@ -167,7 +167,7 @@ public final class WinterCommands {
 
         s.sendMessage(Component.text("━━━━━━━ ", NamedTextColor.DARK_GRAY)
                 .append(Component.text("❄ Winter Dynamic ", NamedTextColor.AQUA))
-                .append(Component.text("v2.0.5", NamedTextColor.GRAY))
+                .append(Component.text("v2.0.6", NamedTextColor.GRAY))
                 .append(Component.text(" ━━━━━━━", NamedTextColor.DARK_GRAY)));
 
         if (s instanceof Player p) {

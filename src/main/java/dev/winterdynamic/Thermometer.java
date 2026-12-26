@@ -33,7 +33,8 @@ final class Thermometer implements Listener {
                     .decoration(TextDecoration.ITALIC,false));
             meta.lore(List.of(Component.text("Возьми в любую руку для замера",NamedTextColor.GRAY),
                     Component.text("ПКМ · показать температуру в чате",NamedTextColor.YELLOW)));
-            meta.setEnchantmentGlintOverride(true);
+            meta.setEnchantmentGlintOverride(false);
+            meta.setItemModel(model(0));
             meta.getPersistentDataContainer().set(key,PersistentDataType.BYTE,(byte)1);
         });
         return result;
@@ -42,6 +43,25 @@ final class Thermometer implements Listener {
     boolean matches(ItemStack stack) {
         return stack != null && stack.getType()==Material.CLOCK
                 && stack.getPersistentDataContainer().has(key,PersistentDataType.BYTE);
+    }
+
+    private NamespacedKey model(double degrees) {
+        int level = (int)Math.clamp(Math.round(degrees / 5.0) + 6, 0L, 12L);
+        return new NamespacedKey(key.getNamespace(),"thermometer_" + level);
+    }
+
+    void update(Player p, double degrees) {
+        var inv = p.getInventory();
+        var target = model(degrees);
+        for (var slot : List.of(EquipmentSlot.HAND,EquipmentSlot.OFF_HAND)) {
+            var stack = inv.getItem(slot);
+            if (!matches(stack) || target.equals(stack.getItemMeta().getItemModel())) continue;
+            stack.editMeta(meta -> {
+                meta.setItemModel(target);
+                meta.setEnchantmentGlintOverride(false);
+            });
+            inv.setItem(slot,stack);
+        }
     }
 
     boolean held(Player p) {
