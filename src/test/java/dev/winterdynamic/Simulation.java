@@ -8,6 +8,17 @@ public final class Simulation {
     }
 
     public static void main(String[] args) {
+        var pace = new SnowPace();
+        pace.changed(1,0,true,false);
+        check(!pace.ready(1,359) && pace.ready(1,360) && pace.ready(2,0));
+        pace.changed(1,0,true,true);
+        check(!pace.ready(1,179) && pace.ready(1,180));
+        pace.changed(1,0,false,false);
+        check(!pace.ready(1,299) && pace.ready(1,300));
+        check(!pace.walk(1,1) && !pace.walk(1,2) && !pace.walk(1,5));
+        check(!pace.walk(1,9) && pace.walk(1,13) && !pace.walk(1,17));
+        pace.prune(600);
+        check(!pace.walk(1,601) && !pace.walk(1,605) && !pace.walk(1,609) && pace.walk(1,613));
         var c = new Climate(new Random(2050),true,true);
         var phases = EnumSet.noneOf(Climate.Phase.class);
         int storms=0, warm=0, lights=0, great=0, white=0, snow=0;
