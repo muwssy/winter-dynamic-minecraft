@@ -20,19 +20,16 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.Set;
 
-/**
- * Холод во время снежной бури.
- * - На улице греет только огонь рядом (радиус 5).
- * - Под навесом (крыша, но меньше 3 стен) греет любой источник тепла или света рядом (радиус 5).
- * - В помещении (крыша и минимум 3 стены) греет источник внутри того же дома,
- *   до заданного расстояния по воздуху (по умолчанию 12). Через стены и наружу тепло не идёт.
- * - Кожаная броня: каждая часть даёт одно очко. Больше очков — реже урон и меньше его.
- */
-public final class ColdManager {
+import java.util.Map;
+import java.util.HashMap;
+import java.util.UUID;
+import org.bukkit.event.*;
+import org.bukkit.event.player.*;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
 
-    /** Интервал урона в секундах по числу очков 0..4 (1, 2, 3, 5, 10). */
-    private static final int[] INTERVAL = {1, 2, 3, 5, 10};
-
+public final class ColdManager implements Listener {
     private static final Set<Material> FIRE_ALWAYS = EnumSet.of(Material.FIRE, Material.SOUL_FIRE, Material.LAVA);
     private static final Set<Material> FIRE_IF_LIT = EnumSet.of(
             Material.CAMPFIRE, Material.SOUL_CAMPFIRE, Material.FURNACE, Material.BLAST_FURNACE, Material.SMOKER);
@@ -45,85 +42,224 @@ public final class ColdManager {
     private static final int[][] HORIZONTAL = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     private static final int[][] NEIGHBORS = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 
+    final Thermometer instrument;
     private final WeatherManager weather;
-    private final boolean enabled;
-    private final boolean onlyBlizzard;
-    private final int outdoorRadius;
-    private final int roomRadius;
-    private final int roomRay;
-    private final boolean slowness;
-
-    private int cycle; // общий счётчик секунд холода
+    private final SnowManager snow;
+    private final NamespacedKey body, damp, meal, hideFlakes;
+    private final boolean enabled, effects, heating, slowness;
+    private final double difficulty;
+    private final int radius, roomRay;
+    private int clock;
+    private record Sample(int x,int y,int z,int expires,Source source,boolean room,boolean roof) {}
+    private record Source(long anchor, double heat) {}
+    private final Map<UUID,Sample> samples = new HashMap<>();
+    private final Map<Long,Double> rooms = new HashMap<>();
 
     ColdManager(WinterDynamic plugin, WeatherManager weather) {
+        instrument = new Thermometer(plugin,this);
         this.weather = weather;
+        snow = plugin.getSnow();
+        hideFlakes = new NamespacedKey(plugin,"hide_blizzard_particles");
+        body = new NamespacedKey(plugin,"warmth");
+        damp = new NamespacedKey(plugin,"wet");
+        meal = new NamespacedKey(plugin,"meal");
         var cfg = plugin.getConfig();
-        this.enabled = cfg.getBoolean("cold.enabled", true);
-        this.onlyBlizzard = cfg.getBoolean("cold.only-blizzard", true);
-        this.outdoorRadius = cfg.getInt("cold.outdoor-radius", 5);
-        this.roomRadius = cfg.getInt("cold.room-heat-radius", 12);
-        this.roomRay = cfg.getInt("cold.room-wall-ray", 10);
-        this.slowness = cfg.getBoolean("cold.slowness-with-few-pieces", true);
+        enabled = cfg.getBoolean("features.temperature",true) && cfg.getBoolean("cold.enabled",true);
+        effects = cfg.getBoolean("features.atmospheric-effects",true);
+        heating = cfg.getBoolean("features.indoor-heating",true);
+        slowness = cfg.getBoolean("cold.slowness-with-few-pieces",true);
+        radius = Math.clamp(cfg.getInt("cold.room-heat-radius",8),2,12);
+        roomRay = Math.clamp(cfg.getInt("cold.room-wall-ray",10),2,16);
+        difficulty = switch (cfg.getString("difficulty","normal")) {
+            case "easy" -> .5;
+            case "hard" -> 1.5;
+            case "hardcore" -> 2;
+            default -> 1;
+        };
     }
 
-    /** Вызывается раз в секунду. */
-    public void tickSecond() {
-        if (!enabled) return;
-        if (onlyBlizzard && weather.getMode() != WeatherManager.Mode.BLIZZARD) return;
+    @EventHandler(ignoreCancelled=true,priority=EventPriority.MONITOR)
+    public void eat(PlayerItemConsumeEvent e) {
+        int seconds = switch (e.getItem().getType()) {
+            case MUSHROOM_STEW -> 90;
+            case RABBIT_STEW -> 180;
+            default -> 0;
+        };
+        if (seconds > 0 && enabled && e.getPlayer().getWorld() == weather.getWorld())
+            e.getPlayer().getPersistentDataContainer().set(meal,PersistentDataType.INTEGER,seconds);
+    }
 
-        cycle++;
+    @EventHandler
+    public void respawn(PlayerRespawnEvent e) {
+        var data = e.getPlayer().getPersistentDataContainer();
+        data.remove(body);
+        data.remove(damp);
+        data.remove(meal);
+    }
+
+    @EventHandler
+    public void quit(PlayerQuitEvent e) { samples.remove(e.getPlayer().getUniqueId()); }
+
+    public void tickSecond() {
+        clock++;
+        heated.clear();
+        if (clock % 60 == 0) samples.values().removeIf(s -> s.expires < clock);
+        if (clock % 5 == 0) rooms.replaceAll((k,v) -> v * .90);
+        if (clock % 60 == 0) rooms.values().removeIf(v -> v < .2);
         for (Player p : weather.getWorld().getPlayers()) {
-            if (p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR) continue;
+            if (p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
             process(p);
         }
     }
 
-    private void process(Player p) {
-        World w = weather.getWorld();
-        var loc = p.getLocation();
-        int bx = loc.getBlockX();
-        int by = loc.getBlockY();   // клетка, в которой стоят ноги
-        int bz = loc.getBlockZ();
-
-        boolean outside = surface(w, bx, bz) < by;
-        int pieces = leatherPieces(p.getInventory());
-
-        String place;
-        boolean warm;
-        if (outside) {
-            place = "На улице";
-            warm = anyNear(w, bx, by, bz, outdoorRadius, this::isFire);
-        } else if (wallCount(w, bx, by + 1, bz) >= 3) {
-            place = "В помещении";
-            warm = indoorWarm(w, bx, by, bz, roomRadius);
-        } else {
-            place = "Под навесом";
-            warm = anyNear(w, bx, by, bz, outdoorRadius, this::isHeat);
-        }
-
-        if (warm) {
-            p.sendActionBar(Component.text("🔥 Тепло", NamedTextColor.GOLD));
-            return;
-        }
-
-        if (slowness && pieces <= 1) {
-            p.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 8 * 20,
-                    outside ? 1 : 0, true, false, false));
-        }
-
-        if (cycle % INTERVAL[pieces] == 0) {
-            p.damage(Math.max(0.5, 2.0 - 0.5 * pieces));
-        }
-
-        String label = outside ? "❄ На улице холодно"
-                : place.equals("В помещении") ? "В помещении холодно"
-                : "Под навесом холодно";
-        p.sendActionBar(Component.text(label + " " + meter(pieces), NamedTextColor.AQUA));
+    boolean flakes(Player p) {
+        return !p.getPersistentDataContainer().has(hideFlakes,PersistentDataType.BYTE);
     }
 
-    // ---------- источники тепла ----------
+    void flakes(Player p, boolean on) {
+        var data = p.getPersistentDataContainer();
+        if (on) data.remove(hideFlakes);
+        else data.set(hideFlakes,PersistentDataType.BYTE,(byte)1);
+    }
 
-    private boolean isFire(Block b) {
+    private final Set<Long> heated = new HashSet<>();
+    private record Reading(double degrees,double felt,Sample sample,boolean outside) {
+        String text() {
+            String place = sample.room ? "В доме" : outside ? "На улице" : "Под крышей";
+            return String.format(java.util.Locale.forLanguageTag("ru"),"%s %+.1f °C",place,degrees);
+        }
+    }
+
+    String thermometer(Player p) {
+        if (p.getWorld()!=weather.getWorld() || !snow.winter(p.getLocation()))
+            return "Вне зоны зимнего климата";
+        return read(p,false).text();
+    }
+
+    private Reading read(Player p, boolean advance) {
+        var loc = p.getLocation();
+        int x = loc.getBlockX(), y = loc.getBlockY(), z = loc.getBlockZ();
+        World w = weather.getWorld();
+        boolean outside = surface(w,x,z) <= y;
+        var climate = weather.climate;
+        boolean storm = weather.getMode()==WeatherManager.Mode.BLIZZARD;
+        double wind = !climate.windy ? 0 : storm ? Math.max(climate.wind,15) : climate.wind;
+        double air = weather.air() - Math.max(0,y-w.getSeaLevel())*.06;
+        Sample sample = samples.get(p.getUniqueId());
+        if (sample == null || sample.expires <= clock || sample.roof == outside
+                || Math.abs(sample.x-x)+Math.abs(sample.y-y)+Math.abs(sample.z-z)>4) {
+            boolean room = !outside && wallCount(w,x,y+1,z)>=3;
+            Source heat = !room || heating ? scan(w,x,y,z,room) : new Source(key(x,y,z),0);
+            sample = new Sample(x,y,z,clock+3+Math.floorMod(p.getEntityId(),3),heat,room,!outside);
+            samples.put(p.getUniqueId(),sample);
+        }
+        if (sample.room) {
+            long cell = sample.source.anchor;
+            double retained = rooms.getOrDefault(cell,0.0);
+            if (advance && sample.source.heat > 0 && heated.add(cell)) {
+                retained = Math.min(sample.source.heat,retained + 1.1);
+                rooms.put(cell,retained);
+            }
+            air = Math.max(-5,air*.25) + retained;
+        } else air += sample.source.heat + (outside ? 0 : 4);
+        return new Reading(air, outside ? air - wind*.42 : air, sample, outside);
+    }
+
+    private void process(Player p) {
+        var loc = p.getLocation();
+        var data = p.getPersistentDataContainer();
+        int food = data.getOrDefault(meal,PersistentDataType.INTEGER,0);
+        if (food > 0) data.set(meal,PersistentDataType.INTEGER,food-1);
+        if (!snow.winter(loc)) {
+            data.remove(body);
+            data.remove(damp);
+            return;
+        }
+        boolean measuring = instrument.held(p);
+        Reading r = read(p,true);
+        if (measuring) instrument.update(p,r.degrees);
+        Sample sample = r.sample;
+        double air = r.felt;
+        if (effects && r.outside) atmosphere(p,weather.getMode()==WeatherManager.Mode.BLIZZARD);
+        if (!enabled || p.getGameMode()==GameMode.CREATIVE) {
+            if (measuring) p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
+            return;
+        }
+        int wet = p.isInWater() ? 75 : Math.max(0,data.getOrDefault(damp,PersistentDataType.INTEGER,0)
+                - (sample.source.heat>=10 ? 6 : 1));
+        if (wet > 0) data.set(damp,PersistentDataType.INTEGER,wet);
+        else data.remove(damp);
+        double before = data.getOrDefault(body,PersistentDataType.DOUBLE,100.0);
+        double warmth = Thermal.next(before,air,leatherPieces(p.getInventory()),wet>0,p.isSprinting(),
+                food>0,p.isSleeping() || p.hasPotionEffect(PotionEffectType.FIRE_RESISTANCE),difficulty);
+        if (effects && warmth < 35 && p.getFreezeTicks() < 45 && p.getMaxFreezeTicks()>45 && !p.isInWater())
+            p.setFreezeTicks((int)Math.min(p.getMaxFreezeTicks()-1,45+(35-warmth)*2));
+        if (warmth >= 100) data.remove(body);
+        else data.set(body,PersistentDataType.DOUBLE,warmth);
+        if (warmth < 30 && slowness && !p.hasPotionEffect(PotionEffectType.SLOWNESS))
+            p.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS,42,0,true,false,false));
+        if (warmth <= 0 && clock%5==0) p.damage(1);
+        if (warmth < 80 || wet > 0) {
+            boolean rising = warmth > before;
+            String label = rising ? "🔥 Согреваетесь" : warmth < 25 ? "❄ Найдите укрытие!" : "❄ Прохладно";
+            p.sendActionBar(Component.text((measuring ? r.text()+" · " : "")+label+" "+(int)warmth+"%"+(wet>0 ? " · Мокро" : ""),
+                    rising ? NamedTextColor.GOLD : NamedTextColor.AQUA));
+        } else if (measuring) {
+            p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
+        }
+    }
+
+    void particles(long ticks) {
+        if (!effects) return;
+        var mode = weather.getMode();
+        boolean storm = mode == WeatherManager.Mode.BLIZZARD;
+        Climate c = weather.climate;
+        var rng = java.util.concurrent.ThreadLocalRandom.current();
+        World w = weather.getWorld();
+        if (!storm && (mode != WeatherManager.Mode.SNOW || ticks%10!=0)) return;
+        double pulse = .5 + .32*Math.sin(ticks*.052) + .18*Math.sin(ticks*.123);
+        for (Player p : w.getPlayers()) {
+            if (p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
+            if (storm && !flakes(p)) continue;
+            var loc = p.getLocation();
+            if (!snow.winter(loc) || surface(w,loc.getBlockX(),loc.getBlockZ()) > loc.getBlockY()) continue;
+            var eye = p.getEyeLocation();
+            double yaw = Math.toRadians(eye.getYaw());
+            double fx = -Math.sin(yaw), fz = Math.cos(yaw);
+            boolean white = storm && c.whiteout();
+            double speed = !c.windy ? 0 : storm ? .34 + pulse*.38 : .06;
+            double vx = speed*c.dx(), vz = speed*c.dz();
+            int streaks = storm ? (white ? 26 : 16) + (int)(12*pulse) : 3;
+            // A broad flurry plus individual upwind streaks across the player's view.
+            if (storm) {
+                p.spawnParticle(Particle.SNOWFLAKE,eye.clone().add(fx*3,1,fz*3),
+                        white ? 65 : 35,3.8,2.1,3.8,.075);
+            }
+            for (int i=0;i<streaks;i++) {
+                double x = eye.getX()+fx*3-vx*5+rng.nextDouble(-5,5);
+                double z = eye.getZ()+fz*3-vz*5+rng.nextDouble(-5,5);
+                double y = eye.getY()+rng.nextDouble(-1.3,4);
+                p.spawnParticle(Particle.SNOWFLAKE,x,y,z,0,vx,rng.nextDouble(-.20,-.06),vz,1);
+            }
+        }
+    }
+
+    private void atmosphere(Player p,boolean storm) {
+        var eye = p.getEyeLocation();
+        Climate c = weather.climate;
+        if (storm || weather.getMode()==WeatherManager.Mode.SNOW) {
+            if (storm && c.whiteout() && !p.hasPotionEffect(PotionEffectType.DARKNESS))
+                p.addPotionEffect(new PotionEffect(PotionEffectType.DARKNESS,60,0,true,false,false));
+        } else if (c.lights() && weather.getMode()==WeatherManager.Mode.CLEAR) {
+            for(int i=-18;i<=18;i++) {
+                var color = org.bukkit.Color.fromRGB(65,200+i*2,185+i*3);
+                p.spawnParticle(Particle.DUST,eye.clone().add(i,15+2*Math.sin(i*.3+clock*.3),-12),
+                        5,.45,1,.4,0,new Particle.DustOptions(color,2f));
+            }
+        }
+    }
+
+    static boolean isFire(Block b) {
         Material t = b.getType();
         if (FIRE_ALWAYS.contains(t)) return true;
         return FIRE_IF_LIT.contains(t) && isLit(b);
@@ -141,46 +277,53 @@ public final class ColdManager {
         return b.getBlockData() instanceof Lightable l && l.isLit();
     }
 
-    private boolean anyNear(World w, int cx, int cy, int cz, int r, java.util.function.Predicate<Block> test) {
-        for (int dx = -r; dx <= r; dx++) {
-            for (int dy = -r; dy <= r; dy++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    if (test.test(w.getBlockAt(cx + dx, cy + dy, cz + dz))) return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    /** Поиск тепла внутри дома: обход по воздуху под крышей, не дальше depth шагов. */
-    private boolean indoorWarm(World w, int sx, int sy, int sz, int depth) {
-        record Node(int x, int y, int z, int d) {}
+    // Bounded flood fill through passable cells. Open exterior doors leak heat.
+    private Source scan(World w,int x,int y,int z,boolean room) {
+        record Node(int x,int y,int z,int distance) {}
         var seen = new HashSet<Long>();
         var queue = new ArrayDeque<Node>();
-        queue.add(new Node(sx, sy, sz, 0));
-        seen.add(key(sx, sy, sz));
-
-        while (!queue.isEmpty()) {
-            Node n = queue.poll();
-            if (n.d() >= depth) continue;
+        queue.add(new Node(x,y,z,0));
+        seen.add(key(x,y,z));
+        double heat = 0;
+        long anchor = key(x,y,z);
+        boolean draft = false;
+        int limit = room ? radius : 4;
+        while (!queue.isEmpty() && seen.size()<1100) {
+            var n = queue.remove();
+            if (n.distance>=limit) continue;
             for (int[] o : NEIGHBORS) {
-                int nx = n.x() + o[0], ny = n.y() + o[1], nz = n.z() + o[2];
-                Block nb = w.getBlockAt(nx, ny, nz);
-                if (isHeat(nb)) return true;
-                if (!passable(nb)) continue;                 // стена или пол
-                if (surface(w, nx, nz) <= ny) continue;      // над клеткой нет крыши: это улица
-                if (!seen.add(key(nx, ny, nz))) continue;
-                queue.add(new Node(nx, ny, nz, n.d() + 1));
+                int nx=n.x+o[0],ny=n.y+o[1],nz=n.z+o[2];
+                if (ny<w.getMinHeight() || ny>=w.getMaxHeight() || !w.isChunkLoaded(nx>>4,nz>>4)
+                        || !seen.add(key(nx,ny,nz))) continue;
+                Block b=w.getBlockAt(nx,ny,nz);
+                if (isHeat(b)) {
+                    double power = isFire(b) ? 25 : 3;
+                    heat=Math.max(heat,power*(room ? 1 : 1-n.distance*.18));
+                }
+                if (!passable(b)) continue;
+                if (room && surface(w,nx,nz)<=ny) {
+                    draft=true;
+                    continue;
+                }
+                anchor = Math.min(anchor,key(nx,ny,nz));
+                queue.add(new Node(nx,ny,nz,n.distance+1));
             }
         }
-        return false;
+        return new Source(anchor,draft ? heat*.35 : heat);
     }
 
-    /** Сколько из четырёх сторон на уровне глаз упирается в стену в пределах roomRay. */
+    boolean greenhouse(Block crop) {
+        World w = crop.getWorld();
+        int x=crop.getX(), y=crop.getY(), z=crop.getZ();
+        return heating && surface(w,x,z)>y && wallCount(w,x,y+1,z)>=3
+                && scan(w,x,y,z,true).heat >= 8;
+    }
+
     private int wallCount(World w, int x, int y, int z) {
         int walls = 0;
         for (int[] d : HORIZONTAL) {
             for (int i = 1; i <= roomRay; i++) {
+                if (!w.isChunkLoaded((x+d[0]*i)>>4,(z+d[1]*i)>>4)) break;
                 if (obstructed(w, x + d[0] * i, y, z + d[1] * i)) {
                     walls++;
                     break;
@@ -188,11 +331,6 @@ public final class ColdManager {
             }
         }
         return walls;
-    }
-
-    /** Защита от холода: одна полоска и число частей брони из 4. */
-    static String meter(int pieces) {
-        return "▰ " + pieces + "/4";
     }
 
     // ---------- броня ----------

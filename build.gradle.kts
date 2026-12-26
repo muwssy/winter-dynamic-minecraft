@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "dev.winterdynamic"
-version = "1.0.1"
+version = "2.1.6"
 
 repositories {
     mavenCentral()
@@ -21,5 +21,19 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.jar {
     archiveBaseName.set("WinterDynamic")
-    archiveVersion.set("v${project.version}")
+    archiveVersion.set("2.1.6")
 }
+
+val simulation = tasks.register<JavaExec>("simulation") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.winterdynamic.Simulation")
+}
+tasks.check { dependsOn(simulation) }
+tasks.test { exclude("**/Simulation.class", "**/ThermometerPack.class") }
+
+val pack = tasks.register<JavaExec>("thermometerPack") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.winterdynamic.ThermometerPack")
+    args(layout.buildDirectory.dir("packs").get().asFile.absolutePath)
+}
+tasks.assemble { dependsOn(pack) }

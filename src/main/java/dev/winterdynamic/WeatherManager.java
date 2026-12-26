@@ -11,8 +11,6 @@ import org.bukkit.entity.Player;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -46,10 +44,9 @@ public final class WeatherManager {
     private int forecastSec;
 
     private boolean randomEnabled;
-    private int randomSec;
-    private final int randomIntervalSec;
-    private final int randomChance;
-    private final Event[] randomPool;
+    final Climate climate;
+    private int clock;
+    private String warning = "";
 
     private final int durationMinSec;
     private final int durationMaxSec;
@@ -60,7 +57,10 @@ public final class WeatherManager {
     WeatherManager(WinterDynamic plugin) {
         this.plugin = plugin;
         var cfg = plugin.getConfig();
-        this.world = Bukkit.getWorld(cfg.getString("world", "world"));
+        String name = cfg.getString("world", "auto");
+        this.world = name.equalsIgnoreCase("auto") ? Bukkit.getWorlds().stream()
+                .filter(w -> w.getEnvironment() == World.Environment.NORMAL).findFirst().orElse(null)
+                : Bukkit.getWorld(name);
         this.dataFile = new File(plugin.getDataFolder(), "data.yml");
 
         this.smsPrefix = cfg.getBoolean("chat.sms-prefix", true);
@@ -70,9 +70,8 @@ public final class WeatherManager {
         // событие с прогнозом стартует через случайное время от min до max (сек)
         this.startDelayMinSec = Math.max(10, cfg.getInt("events.start-delay-min-seconds", 180));
         this.startDelayMaxSec = Math.max(startDelayMinSec, cfg.getInt("events.start-delay-max-seconds", 1200));
-        this.randomIntervalSec = cfg.getInt("events.random-interval-seconds", 1200);
-        this.randomChance = cfg.getInt("events.random-chance-percent", 35);
-        this.randomPool = parsePool(cfg.getStringList("events.random-pool"));
+        climate = new Climate(new java.util.Random(), cfg.getBoolean("features.rare-events", true),
+                cfg.getBoolean("features.wind", true));
 
         // значения из config.yml, которые перекрывает data.yml
         var d = YamlConfiguration.loadConfiguration(dataFile);
@@ -80,8 +79,12 @@ public final class WeatherManager {
         this.prevMode = parseMode(d.getString("prevMode"), Mode.NATURAL);
         this.maxLayers = clampLayers(d.getInt("maxLayers", cfg.getInt("snow.max-layers", 4)));
         this.forecastSec = d.getInt("forecastSec", cfg.getInt("events.forecast-seconds", 300));
-        this.randomEnabled = d.getBoolean("randomEnabled", cfg.getBoolean("events.random-enabled", true));
-        this.randomSec = d.getInt("randomSec", randomIntervalSec);
+        this.randomEnabled = cfg.getBoolean("features.dynamic-weather", true) && d.getBoolean("randomEnabled", true);
+        try {
+            climate.restore(d.getString("climate-v2"));
+        } catch (IllegalArgumentException ex) {
+            plugin.getLogger().warning("Ошибка чтения климата " + ex.getMessage());
+        }
         this.active = parseEvent(d.getString("active"));
         this.activeSec = d.getInt("activeSec", 0);
         this.activeTotalSec = d.getInt("activeTotalSec", activeSec);
@@ -94,7 +97,19 @@ public final class WeatherManager {
     // ---------- геттеры ----------
 
     public World getWorld() { return world; }
-    public Mode getMode() { return mode; }
+    boolean automatic() { return randomEnabled && mode == Mode.NATURAL && active == null; }
+
+    public Mode getMode() {
+        if (!automatic()) return mode;
+        return climate.storm() ? Mode.BLIZZARD : climate.snow ? Mode.SNOW : Mode.CLEAR;
+    }
+
+    double air() {
+        if (active == Event.THAW) return 5;
+        if (getMode() == Mode.BLIZZARD) return Math.min(-19, climate.temperature);
+        if (getMode() == Mode.SNOW) return Math.min(-3, climate.temperature);
+        return climate.temperature;
+    }
     public Event getActive() { return active; }
     public int getActiveSec() { return activeSec; }
     public int getActiveTotalSec() { return activeTotalSec; }
@@ -117,18 +132,27 @@ public final class WeatherManager {
     /** Сохраняет состояние и возвращает обычный ход погоды миру. */
     void shutdown() {
         save();
-        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "gamerule advance_weather true");
+        if (world != null && getMode() != Mode.NATURAL) world.setWeatherDuration(100);
     }
 
     // ---------- ручное управление (только админы, проверка в командах) ----------
 
+    private void clearQueue() {
+        pending = null;
+        pendingSec = pendingTotalSec = 0;
+        pendingNoticed = false;
+    }
+
     public void setMode(Mode newMode) {
+        clearQueue();
+        warning = "";
         if (active != null) {
             announceEnd(active);
             active = null;
             activeSec = 0;
             activeTotalSec = 0;
         }
+        if (newMode == Mode.NATURAL) world.setClearWeatherDuration(0);
         if (newMode != mode) {
             Mode old = mode;
             mode = newMode;
@@ -150,8 +174,9 @@ public final class WeatherManager {
 
     public void setRandomEnabled(boolean enabled) {
         randomEnabled = enabled;
-        randomSec = randomIntervalSec;
-        save();
+        plugin.getConfig().set("features.dynamic-weather",enabled);
+        plugin.saveConfig();
+        setMode(Mode.NATURAL);
     }
 
     public void setSmsPrefix(boolean enabled) {
@@ -221,15 +246,21 @@ public final class WeatherManager {
             }
         }
 
-        if (randomEnabled) {
-            randomSec--;
-            if (randomSec <= 0) {
-                randomSec = randomIntervalSec;
-                if (pending == null && active == null && randomPool.length > 0
-                        && ThreadLocalRandom.current().nextInt(100) < randomChance) {
-                    Event e = randomPool[ThreadLocalRandom.current().nextInt(randomPool.length)];
-                    startEvent(e, true);
-                }
+        if (++clock % 10 == 0) {
+            climate.step(world.getTime());
+            syncSky();
+            if (automatic()) {
+                String next = climate.great > 0 && climate.storm() ? "Великая метель. Переждите бурю в укрытии."
+                        : climate.whiteout() ? "Белая мгла. Видимость падает."
+                        : climate.storm() ? "Началась снежная буря."
+                        : climate.lights() ? "На небе северное сияние."
+                        : climate.frost() ? "Морозная ночь. Держитесь ближе к огню."
+                        : climate.calm > 0 ? "Ветер стихает. Наступает затишье."
+                        : air() > 0 ? "Мороз отступает. Начинается оттепель."
+                        : climate.target < 994 && air() < -8 && climate.windy ? "Ветер усиливается. Возможна метель."
+                        : climate.snow ? "Идёт снег." : "";
+                if (!next.equals(warning) && !next.isEmpty()) broadcast(text(next, NamedTextColor.AQUA));
+                warning = next;
             }
         }
 
@@ -269,26 +300,19 @@ public final class WeatherManager {
 
     /** Приводит погоду мира к режиму и сохраняет состояние. */
     private void applyWorld() {
-        var console = Bukkit.getConsoleSender();
-        Bukkit.dispatchCommand(console, "gamerule advance_weather " + (mode == Mode.NATURAL));
-        Bukkit.dispatchCommand(console, "gamerule max_snow_accumulation_height " + maxLayers);
-
-        switch (mode) {
-            case CLEAR -> {
-                world.setStorm(false);
-                world.setThundering(false);
-            }
-            case SNOW -> {
-                world.setStorm(true);
-                world.setThundering(false);
-            }
-            case BLIZZARD -> {
-                world.setStorm(true);
-                world.setThundering(false); // молний в буре нет
-            }
-            case NATURAL -> { /* погодой управляет сам мир */ }
-        }
+        syncSky();
         save();
+    }
+
+    private void syncSky() {
+        Mode sky = getMode();
+        if (sky == Mode.NATURAL) return;
+        boolean wet = sky == Mode.SNOW || sky == Mode.BLIZZARD;
+        if (world.hasStorm() != wet) world.setStorm(wet);
+        if (world.isThundering()) world.setThundering(false);
+        world.setWeatherDuration(400);
+        world.setThunderDuration(400);
+        world.setClearWeatherDuration(wet ? 0 : 400);
     }
 
     void save() {
@@ -298,7 +322,7 @@ public final class WeatherManager {
         d.set("maxLayers", maxLayers);
         d.set("forecastSec", forecastSec);
         d.set("randomEnabled", randomEnabled);
-        d.set("randomSec", randomSec);
+        d.set("climate-v2", climate.save());
         d.set("active", active == null ? null : active.name());
         d.set("activeSec", activeSec);
         d.set("activeTotalSec", activeTotalSec);
@@ -318,7 +342,7 @@ public final class WeatherManager {
 
     private void announceStart(Event e) {
         broadcast(sms().append(text("Началось: ", NamedTextColor.WHITE)).append(eventTitle(e)));
-        for (Player p : Bukkit.getOnlinePlayers()) {
+        for (Player p : world.getPlayers()) {
             p.sendActionBar(sms().append(text("Началось: ", NamedTextColor.WHITE)).append(eventTitle(e)));
         }
     }
@@ -341,7 +365,7 @@ public final class WeatherManager {
     }
 
     private void bell(float pitch) {
-        for (Player p : Bukkit.getOnlinePlayers()) {
+        for (Player p : world.getPlayers()) {
             p.playSound(p.getLocation(), Sound.BLOCK_BELL_USE, SoundCategory.MASTER, 1f, pitch);
         }
     }
@@ -356,7 +380,7 @@ public final class WeatherManager {
     }
 
     private void broadcast(Component c) {
-        for (Player p : Bukkit.getOnlinePlayers()) {
+        for (Player p : world.getPlayers()) {
             p.sendMessage(c);
         }
     }
@@ -372,7 +396,7 @@ public final class WeatherManager {
 
     static Component eventTitle(Event e) {
         return switch (e) {
-            case SNOWFALL -> text("Суточный снегопад", NamedTextColor.WHITE);
+            case SNOWFALL -> text("Снегопад", NamedTextColor.WHITE);
             case THAW -> text("Оттепель", NamedTextColor.GREEN);
             case BLIZZARD -> text("Снежная буря", NamedTextColor.AQUA);
         };
@@ -412,15 +436,6 @@ public final class WeatherManager {
         } catch (IllegalArgumentException ex) {
             return null;
         }
-    }
-
-    private static Event[] parsePool(List<String> names) {
-        var list = new ArrayList<Event>();
-        for (String n : names) {
-            Event e = parseEvent(n);
-            if (e != null) list.add(e);
-        }
-        return list.isEmpty() ? Event.values() : list.toArray(new Event[0]);
     }
 
     private static int clampLayers(int v) {

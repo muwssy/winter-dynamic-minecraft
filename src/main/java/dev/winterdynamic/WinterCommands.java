@@ -13,6 +13,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 
 import java.util.List;
 import java.util.function.Predicate;
@@ -21,10 +22,9 @@ import java.util.function.Predicate;
 public final class WinterCommands {
 
     static final String ADMIN = "winterdynamic.admin";
-    static final String USE = "winterdynamic.use";
     private static final Predicate<CommandSourceStack> ADMIN_ONLY = src -> src.getSender().hasPermission(ADMIN);
 
-    private static final List<String> MODES = List.of("natural", "plugin");
+    private static final List<String> MODES = List.of("natural", "plugin", "clear", "off");
     private static final List<String> EVENTS = List.of("snowfall", "thaw", "blizzard");
     private static final List<String> WHEN = List.of("now", "forecast");
     private static final List<String> ON_OFF = List.of("on", "off");
@@ -34,10 +34,26 @@ public final class WinterCommands {
 
     static LiteralCommandNode<CommandSourceStack> build(WinterDynamic plugin) {
         return Commands.literal("winter")
-                .requires(src -> src.getSender().hasPermission(USE) || ADMIN_ONLY.test(src))
                 .executes(ctx -> ok(() -> menu(sender(ctx), plugin)))
                 .then(Commands.literal("menu").executes(ctx -> ok(() -> menu(sender(ctx), plugin))))
                 .then(Commands.literal("status").executes(ctx -> ok(() -> menu(sender(ctx), plugin))))
+                .then(Commands.literal("temp").executes(ctx -> ok(() -> {
+                    if (sender(ctx) instanceof Player p)
+                        plugin.getCold().instrument.describe(p);
+                    else sender(ctx).sendMessage(red("Градусник доступен в игре"));
+                })))
+                .then(Commands.literal("thermometer")
+                        .executes(ctx -> ok(() -> {
+                            if (sender(ctx) instanceof Player p) plugin.getCold().instrument.describe(p);
+                        }))
+                        .then(Commands.literal("give").requires(ADMIN_ONLY).executes(ctx -> ok(() -> {
+                            if (sender(ctx) instanceof Player p) plugin.getCold().instrument.give(p);
+                            else sender(ctx).sendMessage(red("Выполни команду в игре"));
+                        }))))
+                .then(Commands.literal("particles")
+                        .executes(ctx -> ok(() -> particles(ctx,plugin,null)))
+                        .then(Commands.argument("state",StringArgumentType.word()).suggests(suggest(ON_OFF))
+                                .executes(ctx -> ok(() -> particles(ctx,plugin,StringArgumentType.getString(ctx,"state"))))))
                 .then(Commands.literal("weather").requires(ADMIN_ONLY)
                         .then(Commands.argument("mode", StringArgumentType.word()).suggests(suggest(MODES))
                                 .executes(ctx -> ok(() -> setWeather(ctx, plugin)))))
@@ -67,14 +83,28 @@ public final class WinterCommands {
 
     // ---------- обработчики ----------
 
+    private static void particles(CommandContext<CommandSourceStack> ctx, WinterDynamic plugin, String state) {
+        if (!(sender(ctx) instanceof Player p)) {
+            sender(ctx).sendMessage(red("Личная настройка доступна в игре"));
+            return;
+        }
+        if (state!=null && !ON_OFF.contains(state)) {
+            p.sendMessage(red("/winter particles on или off"));
+            return;
+        }
+        ColdManager cold = plugin.getCold();
+        boolean show = state == null ? !cold.flakes(p) : state.equals("on");
+        cold.flakes(p,show);
+        p.sendMessage(Component.text(show ? "Частицы бури включены для тебя" : "Частицы бури скрыты для тебя",
+                NamedTextColor.AQUA));
+    }
+
     private static void setWeather(CommandContext<CommandSourceStack> ctx, WinterDynamic plugin) {
         WeatherManager w = plugin.getWeather();
         switch (StringArgumentType.getString(ctx, "mode")) {
             case "natural" -> w.setMode(WeatherManager.Mode.NATURAL);
-            case "plugin" -> {
-                // погода плагина: снег копится; если уже работает погода плагина, ничего не меняем
-                if (w.getMode() == WeatherManager.Mode.NATURAL) w.setMode(WeatherManager.Mode.SNOW);
-            }
+            case "clear", "off" -> w.setMode(WeatherManager.Mode.CLEAR);
+            case "plugin" -> w.setMode(WeatherManager.Mode.SNOW);
             default -> {
                 sender(ctx).sendMessage(red("Неизвестный режим погоды"));
                 return;
@@ -137,21 +167,31 @@ public final class WinterCommands {
 
         s.sendMessage(Component.text("━━━━━━━ ", NamedTextColor.DARK_GRAY)
                 .append(Component.text("❄ Winter Dynamic ", NamedTextColor.AQUA))
-                .append(Component.text("v" + plugin.getPluginMeta().getVersion(), NamedTextColor.GRAY))
+                .append(Component.text("v2.1.6", NamedTextColor.GRAY))
                 .append(Component.text(" ━━━━━━━", NamedTextColor.DARK_GRAY)));
 
+        if (s instanceof Player p) {
+            s.sendMessage(toggle("Мои частицы бури",plugin.getCold().flakes(p),"/winter particles ",
+                    "Только дополнительные снежинки бури на твоём экране"));
+            s.sendMessage(btn(plugin.getCold().instrument.held(p) ? "Градусник · "+plugin.getCold().thermometer(p) : "Градусник · рецепт",NamedTextColor.AQUA,
+                    "/winter temp","Показания или рецепт градусника"));
+        }
+        s.sendMessage(Component.text(w.climate.report(), NamedTextColor.AQUA));
         s.sendMessage(Component.text("Погода", NamedTextColor.GOLD));
         s.sendMessage(Component.text("  Сейчас: ", NamedTextColor.GRAY)
-                .append(Component.text(w.getMode() == WeatherManager.Mode.NATURAL ? "Ванильная" : "Погода плагина",
-                        NamedTextColor.WHITE)));
+                .append(Component.text(w.automatic() ? "Автоклимат" : "Ручной режим",
+                        NamedTextColor.WHITE)).append(Component.text(" · ")).append(WeatherManager.modeName(w.getMode())));
         if (admin) {
-            boolean vanilla = w.getMode() == WeatherManager.Mode.NATURAL;
+            boolean vanilla = w.automatic() || w.getMode() == WeatherManager.Mode.NATURAL;
             s.sendMessage(Component.text("  ")
-                    .append(btn(vanilla ? "[Ванильная]" : "Ванильная", NamedTextColor.GRAY,
-                            "/winter weather natural", "Ванильная погода"))
+                    .append(btn(vanilla ? "[По умолчанию]" : "По умолчанию", NamedTextColor.GRAY,
+                            "/winter weather natural", "Автоклимат или обычная погода"))
                     .append(sp())
-                    .append(btn(vanilla ? "Погода плагина" : "[Погода плагина]", NamedTextColor.WHITE,
-                            "/winter weather plugin", "Снег копится слоями")));
+                    .append(btn(!vanilla && w.getMode() == WeatherManager.Mode.SNOW ? "[Снег]" : "Снег", NamedTextColor.WHITE,
+                            "/winter weather plugin", "Постоянный снегопад"))
+                    .append(sp())
+                    .append(btn(!vanilla && w.getMode() == WeatherManager.Mode.CLEAR ? "[Ясно]" : "Ясно",
+                            NamedTextColor.YELLOW, "/winter weather clear", "Остановить осадки и отменить прогноз")));
         }
 
         s.sendMessage(Component.text("События", NamedTextColor.GOLD));
@@ -202,8 +242,8 @@ public final class WinterCommands {
                     .append(forecastBtn(w, 300, "5 мин"))
                     .append(sp())
                     .append(forecastBtn(w, 600, "10 мин")));
-            s.sendMessage(toggle("Случайные события", w.isRandomEnabled(), "/winter random ",
-                    "Случайные события по расписанию"));
+            s.sendMessage(toggle("Автоклимат", w.automatic(), "/winter random ",
+                    "Включить климат или вернуть ванильную погоду"));
             s.sendMessage(toggle("Уведомления [SMS]", w.isSmsPrefix(), "/winter sms ",
                     "Префикс [SMS] в уведомлениях"));
             s.sendMessage(toggle("Боссбар", plugin.getBars().isEnabled(), "/winter bossbar ",
