@@ -3,14 +3,16 @@ plugins {
 }
 
 group = "dev.winterdynamic"
-version = "2.1.6"
+version = "2.1.7"
 
 repositories {
+    maven("https://api.modrinth.com/maven")
     mavenCentral()
     maven("https://repo.papermc.io/repository/maven-public/")
 }
 
 dependencies {
+    compileOnly("maven.modrinth:auraskills:9rSJ3THD")
     compileOnly("io.papermc.paper:paper-api:26.3.build.249-stable")
 }
 
@@ -21,7 +23,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.jar {
     archiveBaseName.set("WinterDynamic")
-    archiveVersion.set("2.1.6")
+    archiveVersion.set("2.1.7")
 }
 
 val simulation = tasks.register<JavaExec>("simulation") {

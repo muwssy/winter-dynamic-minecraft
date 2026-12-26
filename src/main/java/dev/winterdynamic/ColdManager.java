@@ -43,6 +43,7 @@ public final class ColdManager implements Listener {
     private static final int[][] NEIGHBORS = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 
     final Thermometer instrument;
+    private SkillsHud hud;
     private final WeatherManager weather;
     private final SnowManager snow;
     private final NamespacedKey body, damp, meal, hideFlakes;
@@ -57,6 +58,14 @@ public final class ColdManager implements Listener {
 
     ColdManager(WinterDynamic plugin, WeatherManager weather) {
         instrument = new Thermometer(plugin,this);
+        if (plugin.getServer().getPluginManager().isPluginEnabled("AuraSkills")) {
+            try {
+                hud=new SkillsHud(plugin);
+                plugin.getLogger().info("AuraSkills HUD enabled");
+            } catch (LinkageError | RuntimeException e) {
+                plugin.getLogger().warning("AuraSkills HUD unavailable: "+e);
+            }
+        }
         this.weather = weather;
         snow = plugin.getSnow();
         hideFlakes = new NamespacedKey(plugin,"hide_blizzard_particles");
@@ -182,6 +191,7 @@ public final class ColdManager implements Listener {
         double air = r.felt;
         if (effects && r.outside) atmosphere(p,weather.getMode()==WeatherManager.Mode.BLIZZARD);
         if (!enabled || p.getGameMode()==GameMode.CREATIVE) {
+            if (hud!=null && hud.show(p,r.text(),-1,false)) return;
             if (measuring) p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
             return;
         }
@@ -199,6 +209,7 @@ public final class ColdManager implements Listener {
         if (warmth < 30 && slowness && !p.hasPotionEffect(PotionEffectType.SLOWNESS))
             p.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS,42,0,true,false,false));
         if (warmth <= 0 && clock%5==0) p.damage(1);
+        if (hud!=null && hud.show(p,measuring?r.text():Math.round(r.degrees)+"°C",(int)warmth,wet>0)) return;
         if (warmth < 80 || wet > 0) {
             boolean rising = warmth > before;
             String label = rising ? "🔥 Согреваетесь" : warmth < 25 ? "❄ Найдите укрытие!" : "❄ Прохладно";
