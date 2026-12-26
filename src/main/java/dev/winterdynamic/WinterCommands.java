@@ -23,7 +23,7 @@ public final class WinterCommands {
     static final String ADMIN = "winterdynamic.admin";
     private static final Predicate<CommandSourceStack> ADMIN_ONLY = src -> src.getSender().hasPermission(ADMIN);
 
-    private static final List<String> MODES = List.of("natural", "plugin");
+    private static final List<String> MODES = List.of("natural", "plugin", "clear", "off");
     private static final List<String> EVENTS = List.of("snowfall", "thaw", "blizzard");
     private static final List<String> WHEN = List.of("now", "forecast");
     private static final List<String> ON_OFF = List.of("on", "off");
@@ -69,6 +69,7 @@ public final class WinterCommands {
         WeatherManager w = plugin.getWeather();
         switch (StringArgumentType.getString(ctx, "mode")) {
             case "natural" -> w.setMode(WeatherManager.Mode.NATURAL);
+            case "clear", "off" -> w.setMode(WeatherManager.Mode.CLEAR);
             case "plugin" -> w.setMode(WeatherManager.Mode.SNOW);
             default -> {
                 sender(ctx).sendMessage(red("Неизвестный режим погоды"));
@@ -132,7 +133,7 @@ public final class WinterCommands {
 
         s.sendMessage(Component.text("━━━━━━━ ", NamedTextColor.DARK_GRAY)
                 .append(Component.text("❄ Winter Dynamic ", NamedTextColor.AQUA))
-                .append(Component.text("v2.0", NamedTextColor.GRAY))
+                .append(Component.text("v2.0.3", NamedTextColor.GRAY))
                 .append(Component.text(" ━━━━━━━", NamedTextColor.DARK_GRAY)));
 
         s.sendMessage(Component.text(w.climate.report(), NamedTextColor.AQUA));
@@ -146,8 +147,11 @@ public final class WinterCommands {
                     .append(btn(vanilla ? "[По умолчанию]" : "По умолчанию", NamedTextColor.GRAY,
                             "/winter weather natural", "Автоклимат или обычная погода"))
                     .append(sp())
-                    .append(btn(vanilla ? "Снег" : "[Снег]", NamedTextColor.WHITE,
-                            "/winter weather plugin", "Снег копится слоями")));
+                    .append(btn(!vanilla && w.getMode() == WeatherManager.Mode.SNOW ? "[Снег]" : "Снег", NamedTextColor.WHITE,
+                            "/winter weather plugin", "Постоянный снегопад"))
+                    .append(sp())
+                    .append(btn(!vanilla && w.getMode() == WeatherManager.Mode.CLEAR ? "[Ясно]" : "Ясно",
+                            NamedTextColor.YELLOW, "/winter weather clear", "Остановить осадки и отменить прогноз")));
         }
 
         s.sendMessage(Component.text("События", NamedTextColor.GOLD));
@@ -198,7 +202,7 @@ public final class WinterCommands {
                     .append(forecastBtn(w, 300, "5 мин"))
                     .append(sp())
                     .append(forecastBtn(w, 600, "10 мин")));
-            s.sendMessage(toggle("Автоклимат", w.isRandomEnabled(), "/winter random ",
+            s.sendMessage(toggle("Автоклимат", w.automatic(), "/winter random ",
                     "Включить климат или вернуть ванильную погоду"));
             s.sendMessage(toggle("Уведомления [SMS]", w.isSmsPrefix(), "/winter sms ",
                     "Префикс [SMS] в уведомлениях"));

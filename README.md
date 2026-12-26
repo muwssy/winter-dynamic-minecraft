@@ -5,10 +5,10 @@
 ## Установка
 
 1. Остановите сервер. При обновлении сохраните резервную копию мира и папки plugins/WinterDynamic. Уберите старый JAR плагина.
-2. Поместите WinterDynamic-2.0.2.jar в plugins и запустите сервер.
+2. Поместите WinterDynamic-2.0.3.jar в plugins и запустите сервер.
 3. Откройте /winter. На чистой установке сразу работает автоклимат в первом обычном мире. Начало зимы мягкое, снег выпадает постепенно.
 
-Старые config.yml и data.yml сохраняются. Если в v1 были выключены случайные события или закреплена ручная погода, команда /winter random on вернёт автоматический режим после окончания текущего события. Старые параметры random-pool, random-interval-seconds, random-chance-percent, only-blizzard и outdoor-radius больше не управляют симуляцией.
+Старые config.yml и data.yml сохраняются. Если в v1 были выключены случайные события или закреплена ручная погода, команда /winter random on вернёт автоматический режим сразу, отменив текущие и отложенные события. Старые параметры random-pool, random-interval-seconds, random-chance-percent, only-blizzard и outdoor-radius больше не управляют симуляцией.
 
 ## Как устроена зима
 
@@ -42,6 +42,7 @@ initial-enabled-packs=vanilla,file/winter
 
 - /winter — климат и меню. Просмотр доступен всем.
 - /winter random on — включить автоклимат. off возвращает обычную погоду мира, при этом температура продолжает меняться.
+- /winter weather clear или /winter weather off — закрепить ясную погоду, отменить текущее событие и очередь. Уже выпавший снег остаётся. Режим сохраняется после перезапуска. Вернуть автоматическую погоду можно через /winter random on.
 - /winter weather plugin — постоянный снег. /winter weather natural — вернуться к выбранному режиму.
 - /winter event blizzard now — начать бурю. Вместо blizzard возможны snowfall и thaw, вместо now можно указать forecast.
 - /winter cancel — отменить ручные события.

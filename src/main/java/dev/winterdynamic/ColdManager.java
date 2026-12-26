@@ -125,7 +125,7 @@ public final class ColdManager implements Listener {
         boolean storm = weather.getMode()==WeatherManager.Mode.BLIZZARD;
         double wind = !climate.windy ? 0 : storm ? Math.max(climate.wind,15) : climate.wind;
         double air = weather.air() - Math.max(0,y-w.getSeaLevel())*.06;
-        if (effects && outside) atmosphere(p,air,wind,storm);
+        if (effects && outside) atmosphere(p,storm);
         if (!enabled) return;
         Sample sample = samples.get(p.getUniqueId());
         if (sample == null || sample.expires <= clock || sample.roof == outside
@@ -166,18 +166,58 @@ public final class ColdManager implements Listener {
         }
     }
 
-    private void atmosphere(Player p,double air,double wind,boolean storm) {
-        var eye = p.getEyeLocation();
-        if (air < -4 && clock%3==0)
-            p.spawnParticle(Particle.CLOUD,eye.clone().add(eye.getDirection().multiply(.55)),2,.04,.03,.04,.01);
+    // Short, staggered exhalations. Yaw alone determines forward motion, even while looking down.
+    void particles(long ticks) {
+        if (!effects) return;
+        var mode = weather.getMode();
+        boolean storm = mode == WeatherManager.Mode.BLIZZARD;
         Climate c = weather.climate;
-        if (wind>10 && clock%8==0)
-            p.playSound(eye,"minecraft:weather.rain.above",.3f,.55f);
-        if (storm || weather.getMode()==WeatherManager.Mode.SNOW) {
-            for (int i=0;i<(c.whiteout()?35:storm?12:5);i++) {
-                p.spawnParticle(Particle.SNOWFLAKE,eye.clone().add(Math.random()*10-5,Math.random()*4,Math.random()*10-5),
-                        0,c.dx(),-.35,c.dz(),.25);
+        var rng = java.util.concurrent.ThreadLocalRandom.current();
+        World w = weather.getWorld();
+        double pulse = .5 + .32*Math.sin(ticks*.052) + .18*Math.sin(ticks*.123);
+        for (Player p : w.getPlayers()) {
+            if (p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
+            int breath = (int)Math.floorMod(ticks + 2L*p.getEntityId(), 68L);
+            boolean exhale = breath < 10 && !p.isInWater();
+            if (!storm && !exhale && (mode != WeatherManager.Mode.SNOW || ticks%10!=0)) continue;
+            var loc = p.getLocation();
+            if (!snow.winter(loc) || surface(w,loc.getBlockX(),loc.getBlockZ()) > loc.getBlockY()) continue;
+            var eye = p.getEyeLocation();
+            double yaw = Math.toRadians(eye.getYaw());
+            double fx = -Math.sin(yaw), fz = Math.cos(yaw);
+            if (exhale && weather.air() - Math.max(0,loc.getY()-w.getSeaLevel())*.06 < -3) {
+                var mouth = eye.clone().add(fx*.33,-.135,fz*.33);
+                double speed = .065 - breath*.004;
+                w.spawnParticle(Particle.CLOUD,mouth,0,fx*speed,.022+breath*.003,fz*speed,1);
+                w.spawnParticle(Particle.WHITE_SMOKE,mouth,0,fx*speed*.8,.032,fz*speed*.8,1);
             }
+            if (!storm && (mode != WeatherManager.Mode.SNOW || ticks%10!=0)) continue;
+            boolean white = storm && c.whiteout();
+            double speed = !c.windy ? 0 : storm ? .34 + pulse*.38 : .06;
+            double vx = speed*c.dx(), vz = speed*c.dz();
+            int streaks = storm ? (white ? 26 : 16) + (int)(12*pulse) : 3;
+            // A broad flurry plus individual upwind streaks across the player's view.
+            if (storm) {
+                p.spawnParticle(Particle.SNOWFLAKE,eye.clone().add(fx*3,1,fz*3),
+                        white ? 65 : 35,3.8,2.1,3.8,.075);
+            }
+            for (int i=0;i<streaks;i++) {
+                double x = eye.getX()+fx*3-vx*5+rng.nextDouble(-5,5);
+                double z = eye.getZ()+fz*3-vz*5+rng.nextDouble(-5,5);
+                double y = eye.getY()+rng.nextDouble(-1.3,4);
+                p.spawnParticle(Particle.SNOWFLAKE,x,y,z,0,vx,rng.nextDouble(-.20,-.06),vz,1);
+            }
+        }
+    }
+
+    private void atmosphere(Player p,boolean storm) {
+        var eye = p.getEyeLocation();
+        Climate c = weather.climate;
+        if (storm && clock%5==0) {
+            var upwind = eye.clone().add(-c.dx()*3,1,-c.dz()*3);
+            p.playSound(upwind,org.bukkit.Sound.ENTITY_BREEZE_WIND_BURST,.35f,.55f);
+        }
+        if (storm || weather.getMode()==WeatherManager.Mode.SNOW) {
             if (storm && c.whiteout() && !p.hasPotionEffect(PotionEffectType.DARKNESS))
                 p.addPotionEffect(new PotionEffect(PotionEffectType.DARKNESS,60,0,true,false,false));
         } else if (c.lights() && weather.getMode()==WeatherManager.Mode.CLEAR) {

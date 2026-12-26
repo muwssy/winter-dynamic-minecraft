@@ -137,13 +137,22 @@ public final class WeatherManager {
 
     // ---------- ручное управление (только админы, проверка в командах) ----------
 
+    private void clearQueue() {
+        pending = null;
+        pendingSec = pendingTotalSec = 0;
+        pendingNoticed = false;
+    }
+
     public void setMode(Mode newMode) {
+        clearQueue();
+        warning = "";
         if (active != null) {
             announceEnd(active);
             active = null;
             activeSec = 0;
             activeTotalSec = 0;
         }
+        if (newMode == Mode.NATURAL) world.setClearWeatherDuration(0);
         if (newMode != mode) {
             Mode old = mode;
             mode = newMode;
@@ -167,9 +176,7 @@ public final class WeatherManager {
         randomEnabled = enabled;
         plugin.getConfig().set("features.dynamic-weather",enabled);
         plugin.saveConfig();
-        if (active == null) mode = Mode.NATURAL;
-        else prevMode = Mode.NATURAL;
-        applyWorld();
+        setMode(Mode.NATURAL);
     }
 
     public void setSmsPrefix(boolean enabled) {
@@ -305,6 +312,7 @@ public final class WeatherManager {
         if (world.isThundering()) world.setThundering(false);
         world.setWeatherDuration(400);
         world.setThunderDuration(400);
+        world.setClearWeatherDuration(wet ? 0 : 400);
     }
 
     void save() {
