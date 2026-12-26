@@ -21,6 +21,7 @@ import java.util.function.Predicate;
 public final class WinterCommands {
 
     static final String ADMIN = "winterdynamic.admin";
+    static final String USE = "winterdynamic.use";
     private static final Predicate<CommandSourceStack> ADMIN_ONLY = src -> src.getSender().hasPermission(ADMIN);
 
     private static final List<String> MODES = List.of("natural", "plugin");
@@ -33,6 +34,7 @@ public final class WinterCommands {
 
     static LiteralCommandNode<CommandSourceStack> build(WinterDynamic plugin) {
         return Commands.literal("winter")
+                .requires(src -> src.getSender().hasPermission(USE) || ADMIN_ONLY.test(src))
                 .executes(ctx -> ok(() -> menu(sender(ctx), plugin)))
                 .then(Commands.literal("menu").executes(ctx -> ok(() -> menu(sender(ctx), plugin))))
                 .then(Commands.literal("status").executes(ctx -> ok(() -> menu(sender(ctx), plugin))))
@@ -135,7 +137,7 @@ public final class WinterCommands {
 
         s.sendMessage(Component.text("━━━━━━━ ", NamedTextColor.DARK_GRAY)
                 .append(Component.text("❄ Winter Dynamic ", NamedTextColor.AQUA))
-                .append(Component.text("v1", NamedTextColor.GRAY))
+                .append(Component.text("v" + plugin.getPluginMeta().getVersion(), NamedTextColor.GRAY))
                 .append(Component.text(" ━━━━━━━", NamedTextColor.DARK_GRAY)));
 
         s.sendMessage(Component.text("Погода", NamedTextColor.GOLD));

@@ -108,6 +108,7 @@ public final class SnowManager {
 
     private void placeColumn(World w, int x, int z, boolean blizzard) {
         int y = surface(w, x, z) + 1;
+        if (!validHeight(w, y - 1)) return;
         Material below = w.getBlockAt(x, y - 1, z).getType();
 
         // у забора или стены снег ложится вокруг, толще, чем в поле
@@ -131,30 +132,34 @@ public final class SnowManager {
     }
 
     private void placeCore(World w, int x, int z) {
+        // Соседняя колонка у границы чанка может лежать в незагруженном чанке.
+        if (!w.isChunkLoaded(x >> 4, z >> 4)) return;
         int y = surface(w, x, z) + 1;
-        if (!isSnowyBiome(w, x, y, z)) return;
 
-        for (int i = 0; i < 8; i++, y++) {
-            Block b = w.getBlockAt(x, y, z);
-            if (b.getType() == Material.SNOW) {
-                Snow s = (Snow) b.getBlockData();
-                if (s.getLayers() < Math.min(weather.getMaxLayers(), s.getMaximumLayers())) {
-                    s.setLayers(s.getLayers() + 1);
-                    b.setBlockData(s);
-                    return;
-                }
-                return; // достигнут предел слоёв: не строим башни выше
-            }
-            if (b.isEmpty() || b.isPassable()) {
-                Material base = w.getBlockAt(x, y - 1, z).getType();
-                if (!isNoSnowBase(base)) {
-                    Snow s = (Snow) Material.SNOW.createBlockData();
-                    s.setLayers(1);
-                    b.setBlockData(s);
-                }
+        // Полный слой снега попадает в heightmap: наращиваем этот слой,
+        // а не создаём второй блок над ним.
+        if (validHeight(w, y - 1) && w.getBlockAt(x, y - 1, z).getType() == Material.SNOW) {
+            y--;
+        }
+        if (!validHeight(w, y) || !validHeight(w, y - 1) || !isSnowyBiome(w, x, y, z)) return;
+
+        Block b = w.getBlockAt(x, y, z);
+        if (b.getType() == Material.SNOW) {
+            Snow s = (Snow) b.getBlockData();
+            if (s.getLayers() < Math.min(weather.getMaxLayers(), s.getMaximumLayers())) {
+                s.setLayers(s.getLayers() + 1);
+                b.setBlockData(s);
             }
             return;
         }
+        // Проходимые блоки (цветы, трава, красная пыль и т.д.) не являются воздухом.
+        // Никогда не заменяем их снегом.
+        if (!b.isEmpty()) return;
+        Material base = w.getBlockAt(x, y - 1, z).getType();
+        if (isNoSnowBase(base)) return;
+        Snow s = (Snow) Material.SNOW.createBlockData();
+        s.setLayers(1);
+        if (b.canPlace(s)) b.setBlockData(s);
     }
 
     // ---------- оттепель ----------
@@ -163,11 +168,12 @@ public final class SnowManager {
     private void thawColumn(World w, int x, int z) {
         int y = surface(w, x, z) + 1;
         // полный слой снега сам блокирует движение, поэтому он попадает в heightmap
-        if (w.getBlockAt(x, y, z).getType() != Material.SNOW
-                && w.getBlockAt(x, y - 1, z).getType() == Material.SNOW) {
+        if ((!validHeight(w, y) || w.getBlockAt(x, y, z).getType() != Material.SNOW)
+                && validHeight(w, y - 1) && w.getBlockAt(x, y - 1, z).getType() == Material.SNOW) {
             y--;
         }
-        while (w.getBlockAt(x, y + 1, z).getType() == Material.SNOW) {
+        if (!validHeight(w, y)) return;
+        while (validHeight(w, y + 1) && w.getBlockAt(x, y + 1, z).getType() == Material.SNOW) {
             y++;
         }
         Block b = w.getBlockAt(x, y, z);
@@ -188,7 +194,12 @@ public final class SnowManager {
         return w.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING);
     }
 
+    private static boolean validHeight(World w, int y) {
+        return y >= w.getMinHeight() && y < w.getMaxHeight();
+    }
+
     private static boolean obstructed(World w, int x, int y, int z) {
+        if (!validHeight(w, y) || !w.isChunkLoaded(x >> 4, z >> 4)) return false;
         Block b = w.getBlockAt(x, y, z);
         return !b.isEmpty() && !b.isPassable();
     }

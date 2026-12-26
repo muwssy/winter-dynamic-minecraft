@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "dev.winterdynamic"
-version = "1"
+version = "1.0.1"
 
 repositories {
     mavenCentral()
@@ -21,5 +21,5 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.jar {
     archiveBaseName.set("WinterDynamic")
-    archiveVersion.set("v1")
+    archiveVersion.set("v${project.version}")
 }
