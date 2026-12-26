@@ -13,6 +13,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 
 import java.util.List;
 import java.util.function.Predicate;
@@ -36,6 +37,15 @@ public final class WinterCommands {
                 .executes(ctx -> ok(() -> menu(sender(ctx), plugin)))
                 .then(Commands.literal("menu").executes(ctx -> ok(() -> menu(sender(ctx), plugin))))
                 .then(Commands.literal("status").executes(ctx -> ok(() -> menu(sender(ctx), plugin))))
+                .then(Commands.literal("temp").executes(ctx -> ok(() -> {
+                    if (sender(ctx) instanceof Player p)
+                        p.sendMessage(Component.text(plugin.getCold().thermometer(p),NamedTextColor.AQUA));
+                    else sender(ctx).sendMessage(red("Градусник доступен в игре"));
+                })))
+                .then(Commands.literal("particles")
+                        .executes(ctx -> ok(() -> particles(ctx,plugin,null)))
+                        .then(Commands.argument("state",StringArgumentType.word()).suggests(suggest(ON_OFF))
+                                .executes(ctx -> ok(() -> particles(ctx,plugin,StringArgumentType.getString(ctx,"state"))))))
                 .then(Commands.literal("weather").requires(ADMIN_ONLY)
                         .then(Commands.argument("mode", StringArgumentType.word()).suggests(suggest(MODES))
                                 .executes(ctx -> ok(() -> setWeather(ctx, plugin)))))
@@ -64,6 +74,22 @@ public final class WinterCommands {
     }
 
     // ---------- обработчики ----------
+
+    private static void particles(CommandContext<CommandSourceStack> ctx, WinterDynamic plugin, String state) {
+        if (!(sender(ctx) instanceof Player p)) {
+            sender(ctx).sendMessage(red("Личная настройка доступна в игре"));
+            return;
+        }
+        if (state!=null && !ON_OFF.contains(state)) {
+            p.sendMessage(red("/winter particles on или off"));
+            return;
+        }
+        ColdManager cold = plugin.getCold();
+        boolean show = state == null ? !cold.flakes(p) : state.equals("on");
+        cold.flakes(p,show);
+        p.sendMessage(Component.text(show ? "Частицы бури включены для тебя" : "Частицы бури скрыты для тебя",
+                NamedTextColor.AQUA));
+    }
 
     private static void setWeather(CommandContext<CommandSourceStack> ctx, WinterDynamic plugin) {
         WeatherManager w = plugin.getWeather();
@@ -133,9 +159,15 @@ public final class WinterCommands {
 
         s.sendMessage(Component.text("━━━━━━━ ", NamedTextColor.DARK_GRAY)
                 .append(Component.text("❄ Winter Dynamic ", NamedTextColor.AQUA))
-                .append(Component.text("v2.0.3", NamedTextColor.GRAY))
+                .append(Component.text("v2.0.4", NamedTextColor.GRAY))
                 .append(Component.text(" ━━━━━━━", NamedTextColor.DARK_GRAY)));
 
+        if (s instanceof Player p) {
+            s.sendMessage(toggle("Мои частицы бури",plugin.getCold().flakes(p),"/winter particles ",
+                    "Только дополнительные снежинки бури на твоём экране"));
+            s.sendMessage(btn("Градусник · "+plugin.getCold().thermometer(p),NamedTextColor.AQUA,
+                    "/winter temp","Обновить местную температуру"));
+        }
         s.sendMessage(Component.text(w.climate.report(), NamedTextColor.AQUA));
         s.sendMessage(Component.text("Погода", NamedTextColor.GOLD));
         s.sendMessage(Component.text("  Сейчас: ", NamedTextColor.GRAY)

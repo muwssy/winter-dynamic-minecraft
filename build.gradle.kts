@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "dev.winterdynamic"
-version = "2.0.3"
+version = "2.0.4"
 
 repositories {
     mavenCentral()
@@ -21,7 +21,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.jar {
     archiveBaseName.set("WinterDynamic")
-    archiveVersion.set("2.0.3")
+    archiveVersion.set("2.0.4")
 }
 
 val simulation = tasks.register<JavaExec>("simulation") {

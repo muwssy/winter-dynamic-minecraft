@@ -44,7 +44,7 @@ public final class ColdManager implements Listener {
 
     private final WeatherManager weather;
     private final SnowManager snow;
-    private final NamespacedKey body, damp, meal;
+    private final NamespacedKey body, damp, meal, hideFlakes;
     private final boolean enabled, effects, heating, slowness;
     private final double difficulty;
     private final int radius, roomRay;
@@ -57,6 +57,7 @@ public final class ColdManager implements Listener {
     ColdManager(WinterDynamic plugin, WeatherManager weather) {
         this.weather = weather;
         snow = plugin.getSnow();
+        hideFlakes = new NamespacedKey(plugin,"hide_blizzard_particles");
         body = new NamespacedKey(plugin,"warmth");
         damp = new NamespacedKey(plugin,"wet");
         meal = new NamespacedKey(plugin,"meal");
@@ -99,13 +100,67 @@ public final class ColdManager implements Listener {
 
     public void tickSecond() {
         clock++;
+        heated.clear();
         if (clock % 60 == 0) samples.values().removeIf(s -> s.expires < clock);
         if (clock % 5 == 0) rooms.replaceAll((k,v) -> v * .90);
         if (clock % 60 == 0) rooms.values().removeIf(v -> v < .2);
         for (Player p : weather.getWorld().getPlayers()) {
-            if (p.isDead() || (p.getGameMode()!=GameMode.SURVIVAL && p.getGameMode()!=GameMode.ADVENTURE)) continue;
+            if (p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
             process(p);
         }
+    }
+
+    boolean flakes(Player p) {
+        return !p.getPersistentDataContainer().has(hideFlakes,PersistentDataType.BYTE);
+    }
+
+    void flakes(Player p, boolean on) {
+        var data = p.getPersistentDataContainer();
+        if (on) data.remove(hideFlakes);
+        else data.set(hideFlakes,PersistentDataType.BYTE,(byte)1);
+    }
+
+    private final Set<Long> heated = new HashSet<>();
+    private record Reading(double degrees,double felt,Sample sample,boolean outside) {
+        String text() {
+            String place = sample.room ? "В доме" : outside ? "На улице" : "Под крышей";
+            return String.format(java.util.Locale.forLanguageTag("ru"),"%s %+.1f °C",place,degrees);
+        }
+    }
+
+    String thermometer(Player p) {
+        if (p.getWorld()!=weather.getWorld() || !snow.winter(p.getLocation()))
+            return "Вне зоны зимнего климата";
+        return read(p,false).text();
+    }
+
+    private Reading read(Player p, boolean advance) {
+        var loc = p.getLocation();
+        int x = loc.getBlockX(), y = loc.getBlockY(), z = loc.getBlockZ();
+        World w = weather.getWorld();
+        boolean outside = surface(w,x,z) <= y;
+        var climate = weather.climate;
+        boolean storm = weather.getMode()==WeatherManager.Mode.BLIZZARD;
+        double wind = !climate.windy ? 0 : storm ? Math.max(climate.wind,15) : climate.wind;
+        double air = weather.air() - Math.max(0,y-w.getSeaLevel())*.06;
+        Sample sample = samples.get(p.getUniqueId());
+        if (sample == null || sample.expires <= clock || sample.roof == outside
+                || Math.abs(sample.x-x)+Math.abs(sample.y-y)+Math.abs(sample.z-z)>4) {
+            boolean room = !outside && wallCount(w,x,y+1,z)>=3;
+            Source heat = !room || heating ? scan(w,x,y,z,room) : new Source(key(x,y,z),0);
+            sample = new Sample(x,y,z,clock+3+Math.floorMod(p.getEntityId(),3),heat,room,!outside);
+            samples.put(p.getUniqueId(),sample);
+        }
+        if (sample.room) {
+            long cell = sample.source.anchor;
+            double retained = rooms.getOrDefault(cell,0.0);
+            if (advance && sample.source.heat > 0 && heated.add(cell)) {
+                retained = Math.min(sample.source.heat,retained + 1.1);
+                rooms.put(cell,retained);
+            }
+            air = Math.max(-5,air*.25) + retained;
+        } else air += sample.source.heat + (outside ? 0 : 4);
+        return new Reading(air, outside ? air - wind*.42 : air, sample, outside);
     }
 
     private void process(Player p) {
@@ -118,32 +173,14 @@ public final class ColdManager implements Listener {
             data.remove(damp);
             return;
         }
-        int x = loc.getBlockX(), y = loc.getBlockY(), z = loc.getBlockZ();
-        World w = weather.getWorld();
-        boolean outside = surface(w,x,z) <= y;
-        var climate = weather.climate;
-        boolean storm = weather.getMode()==WeatherManager.Mode.BLIZZARD;
-        double wind = !climate.windy ? 0 : storm ? Math.max(climate.wind,15) : climate.wind;
-        double air = weather.air() - Math.max(0,y-w.getSeaLevel())*.06;
-        if (effects && outside) atmosphere(p,storm);
-        if (!enabled) return;
-        Sample sample = samples.get(p.getUniqueId());
-        if (sample == null || sample.expires <= clock || sample.roof == outside
-                || Math.abs(sample.x-x)+Math.abs(sample.y-y)+Math.abs(sample.z-z)>4) {
-            boolean room = !outside && wallCount(w,x,y+1,z)>=3;
-            Source heat = !room || heating ? scan(w,x,y,z,room) : new Source(key(x,y,z),0);
-            sample = new Sample(x,y,z,clock+3+Math.floorMod(p.getEntityId(),3),heat,room,!outside);
-            samples.put(p.getUniqueId(),sample);
+        Reading r = read(p,true);
+        Sample sample = r.sample;
+        double air = r.felt;
+        if (effects && r.outside) atmosphere(p,weather.getMode()==WeatherManager.Mode.BLIZZARD);
+        if (!enabled || p.getGameMode()==GameMode.CREATIVE) {
+            if (sample.room) p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
+            return;
         }
-        if (sample.room) {
-            long cell = sample.source.anchor;
-            double retained = rooms.getOrDefault(cell,0.0);
-            if (sample.source.heat > 0) {
-                retained = Math.min(sample.source.heat,retained + 1.1);
-                rooms.put(cell,retained);
-            }
-            air = Math.max(-5,air*.25) + retained;
-        } else air += sample.source.heat - (outside ? wind*.42 : -4);
         int wet = p.isInWater() ? 75 : Math.max(0,data.getOrDefault(damp,PersistentDataType.INTEGER,0)
                 - (sample.source.heat>=10 ? 6 : 1));
         if (wet > 0) data.set(damp,PersistentDataType.INTEGER,wet);
@@ -161,12 +198,13 @@ public final class ColdManager implements Listener {
         if (warmth < 80 || wet > 0) {
             boolean rising = warmth > before;
             String label = rising ? "🔥 Согреваетесь" : warmth < 25 ? "❄ Найдите укрытие!" : "❄ Прохладно";
-            p.sendActionBar(Component.text(label+" "+(int)warmth+"%"+(wet>0 ? " · Мокро" : ""),
+            p.sendActionBar(Component.text((sample.room ? r.text()+" · " : "")+label+" "+(int)warmth+"%"+(wet>0 ? " · Мокро" : ""),
                     rising ? NamedTextColor.GOLD : NamedTextColor.AQUA));
+        } else if (sample.room) {
+            p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
         }
     }
 
-    // Short, staggered exhalations. Yaw alone determines forward motion, even while looking down.
     void particles(long ticks) {
         if (!effects) return;
         var mode = weather.getMode();
@@ -174,24 +212,16 @@ public final class ColdManager implements Listener {
         Climate c = weather.climate;
         var rng = java.util.concurrent.ThreadLocalRandom.current();
         World w = weather.getWorld();
+        if (!storm && (mode != WeatherManager.Mode.SNOW || ticks%10!=0)) return;
         double pulse = .5 + .32*Math.sin(ticks*.052) + .18*Math.sin(ticks*.123);
         for (Player p : w.getPlayers()) {
             if (p.isDead() || p.getGameMode()==GameMode.SPECTATOR) continue;
-            int breath = (int)Math.floorMod(ticks + 2L*p.getEntityId(), 68L);
-            boolean exhale = breath < 10 && !p.isInWater();
-            if (!storm && !exhale && (mode != WeatherManager.Mode.SNOW || ticks%10!=0)) continue;
+            if (storm && !flakes(p)) continue;
             var loc = p.getLocation();
             if (!snow.winter(loc) || surface(w,loc.getBlockX(),loc.getBlockZ()) > loc.getBlockY()) continue;
             var eye = p.getEyeLocation();
             double yaw = Math.toRadians(eye.getYaw());
             double fx = -Math.sin(yaw), fz = Math.cos(yaw);
-            if (exhale && weather.air() - Math.max(0,loc.getY()-w.getSeaLevel())*.06 < -3) {
-                var mouth = eye.clone().add(fx*.33,-.135,fz*.33);
-                double speed = .065 - breath*.004;
-                w.spawnParticle(Particle.CLOUD,mouth,0,fx*speed,.022+breath*.003,fz*speed,1);
-                w.spawnParticle(Particle.WHITE_SMOKE,mouth,0,fx*speed*.8,.032,fz*speed*.8,1);
-            }
-            if (!storm && (mode != WeatherManager.Mode.SNOW || ticks%10!=0)) continue;
             boolean white = storm && c.whiteout();
             double speed = !c.windy ? 0 : storm ? .34 + pulse*.38 : .06;
             double vx = speed*c.dx(), vz = speed*c.dz();
