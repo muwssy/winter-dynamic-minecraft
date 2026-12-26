@@ -263,7 +263,7 @@ public final class ColdManager implements Listener {
         }
     }
 
-    private boolean isFire(Block b) {
+    static boolean isFire(Block b) {
         Material t = b.getType();
         if (FIRE_ALWAYS.contains(t)) return true;
         return FIRE_IF_LIT.contains(t) && isLit(b);
@@ -314,6 +314,13 @@ public final class ColdManager implements Listener {
             }
         }
         return new Source(anchor,draft ? heat*.35 : heat);
+    }
+
+    boolean greenhouse(Block crop) {
+        World w = crop.getWorld();
+        int x=crop.getX(), y=crop.getY(), z=crop.getZ();
+        return heating && surface(w,x,z)>y && wallCount(w,x,y+1,z)>=3
+                && scan(w,x,y,z,true).heat >= 8;
     }
 
     private int wallCount(World w, int x, int y, int z) {

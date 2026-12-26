@@ -19,6 +19,11 @@ public final class Simulation {
         check(!pace.walk(1,9) && pace.walk(1,13) && !pace.walk(1,17));
         pace.prune(600);
         check(!pace.walk(1,601) && !pace.walk(1,605) && !pace.walk(1,609) && pace.walk(1,613));
+        pace.trampled(7,600);
+        check(pace.recovery(7,840)==0 && pace.recovery(7,1320)==.5 && pace.recovery(7,1800)==1);
+        pace.changed(8,600,false,false);
+        pace.warmed(8,600);
+        check(!pace.ready(8,679) && pace.ready(8,680));
         var c = new Climate(new Random(2050),true,true);
         var phases = EnumSet.noneOf(Climate.Phase.class);
         int storms=0, warm=0, lights=0, great=0, white=0, snow=0;

@@ -1,5 +1,5 @@
 name: WinterDynamic
-version: "2.0.6"
+version: "2.1.0"
 main: dev.winterdynamic.WinterDynamic
 api-version: '26.3'
 description: Снегопад, снежные бури и оттепель с прогнозом погоды.

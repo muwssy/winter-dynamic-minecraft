@@ -11,6 +11,8 @@ features:
   footprints: true
   indoor-heating: true
   freezing-water: true
+  winter-wildlife: true
+  winter-crops: true
   atmospheric-effects: true
   rare-events: true
 

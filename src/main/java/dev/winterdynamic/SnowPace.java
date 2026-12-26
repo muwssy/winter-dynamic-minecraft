@@ -6,6 +6,19 @@ import java.util.Map;
 /** Four steps per second. Players sharing a column share its timing. */
 final class SnowPace {
     private record Traffic(long last, int count) {}
+    private final Map<Long,Long> trails = new HashMap<>();
+
+    void trampled(long pos,long step) { trails.put(pos,step); }
+
+    double recovery(long pos,long step) {
+        Long since = trails.get(pos);
+        return since == null ? 1 : Math.clamp((step-since-240)/960.0,0,1);
+    }
+
+    void warmed(long pos,long step) {
+        nextChange.computeIfPresent(pos,(k,until)->Math.min(until,step+80));
+    }
+
     private final Map<Long, Traffic> traffic = new HashMap<>();
     private final Map<Long, Long> nextChange = new HashMap<>();
 
@@ -28,6 +41,7 @@ final class SnowPace {
     }
 
     void prune(long step) {
+        trails.values().removeIf(t -> step-t>=1200);
         nextChange.values().removeIf(until -> until <= step);
         traffic.values().removeIf(t -> step - t.last >= 480);
     }
