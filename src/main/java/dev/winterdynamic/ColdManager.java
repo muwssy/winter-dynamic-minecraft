@@ -42,6 +42,7 @@ public final class ColdManager implements Listener {
     private static final int[][] HORIZONTAL = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     private static final int[][] NEIGHBORS = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
 
+    final Thermometer instrument;
     private final WeatherManager weather;
     private final SnowManager snow;
     private final NamespacedKey body, damp, meal, hideFlakes;
@@ -55,6 +56,7 @@ public final class ColdManager implements Listener {
     private final Map<Long,Double> rooms = new HashMap<>();
 
     ColdManager(WinterDynamic plugin, WeatherManager weather) {
+        instrument = new Thermometer(plugin,this);
         this.weather = weather;
         snow = plugin.getSnow();
         hideFlakes = new NamespacedKey(plugin,"hide_blizzard_particles");
@@ -173,12 +175,13 @@ public final class ColdManager implements Listener {
             data.remove(damp);
             return;
         }
+        boolean measuring = instrument.held(p);
         Reading r = read(p,true);
         Sample sample = r.sample;
         double air = r.felt;
         if (effects && r.outside) atmosphere(p,weather.getMode()==WeatherManager.Mode.BLIZZARD);
         if (!enabled || p.getGameMode()==GameMode.CREATIVE) {
-            if (sample.room) p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
+            if (measuring) p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
             return;
         }
         int wet = p.isInWater() ? 75 : Math.max(0,data.getOrDefault(damp,PersistentDataType.INTEGER,0)
@@ -198,9 +201,9 @@ public final class ColdManager implements Listener {
         if (warmth < 80 || wet > 0) {
             boolean rising = warmth > before;
             String label = rising ? "🔥 Согреваетесь" : warmth < 25 ? "❄ Найдите укрытие!" : "❄ Прохладно";
-            p.sendActionBar(Component.text((sample.room ? r.text()+" · " : "")+label+" "+(int)warmth+"%"+(wet>0 ? " · Мокро" : ""),
+            p.sendActionBar(Component.text((measuring ? r.text()+" · " : "")+label+" "+(int)warmth+"%"+(wet>0 ? " · Мокро" : ""),
                     rising ? NamedTextColor.GOLD : NamedTextColor.AQUA));
-        } else if (sample.room) {
+        } else if (measuring) {
             p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
         }
     }

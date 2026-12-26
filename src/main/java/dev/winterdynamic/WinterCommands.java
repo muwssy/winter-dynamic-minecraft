@@ -39,9 +39,17 @@ public final class WinterCommands {
                 .then(Commands.literal("status").executes(ctx -> ok(() -> menu(sender(ctx), plugin))))
                 .then(Commands.literal("temp").executes(ctx -> ok(() -> {
                     if (sender(ctx) instanceof Player p)
-                        p.sendMessage(Component.text(plugin.getCold().thermometer(p),NamedTextColor.AQUA));
+                        plugin.getCold().instrument.describe(p);
                     else sender(ctx).sendMessage(red("Градусник доступен в игре"));
                 })))
+                .then(Commands.literal("thermometer")
+                        .executes(ctx -> ok(() -> {
+                            if (sender(ctx) instanceof Player p) plugin.getCold().instrument.describe(p);
+                        }))
+                        .then(Commands.literal("give").requires(ADMIN_ONLY).executes(ctx -> ok(() -> {
+                            if (sender(ctx) instanceof Player p) plugin.getCold().instrument.give(p);
+                            else sender(ctx).sendMessage(red("Выполни команду в игре"));
+                        }))))
                 .then(Commands.literal("particles")
                         .executes(ctx -> ok(() -> particles(ctx,plugin,null)))
                         .then(Commands.argument("state",StringArgumentType.word()).suggests(suggest(ON_OFF))
@@ -159,14 +167,14 @@ public final class WinterCommands {
 
         s.sendMessage(Component.text("━━━━━━━ ", NamedTextColor.DARK_GRAY)
                 .append(Component.text("❄ Winter Dynamic ", NamedTextColor.AQUA))
-                .append(Component.text("v2.0.4", NamedTextColor.GRAY))
+                .append(Component.text("v2.0.5", NamedTextColor.GRAY))
                 .append(Component.text(" ━━━━━━━", NamedTextColor.DARK_GRAY)));
 
         if (s instanceof Player p) {
             s.sendMessage(toggle("Мои частицы бури",plugin.getCold().flakes(p),"/winter particles ",
                     "Только дополнительные снежинки бури на твоём экране"));
-            s.sendMessage(btn("Градусник · "+plugin.getCold().thermometer(p),NamedTextColor.AQUA,
-                    "/winter temp","Обновить местную температуру"));
+            s.sendMessage(btn(plugin.getCold().instrument.held(p) ? "Градусник · "+plugin.getCold().thermometer(p) : "Градусник · рецепт",NamedTextColor.AQUA,
+                    "/winter temp","Показания или рецепт градусника"));
         }
         s.sendMessage(Component.text(w.climate.report(), NamedTextColor.AQUA));
         s.sendMessage(Component.text("Погода", NamedTextColor.GOLD));
