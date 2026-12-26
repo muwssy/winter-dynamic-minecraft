@@ -25,6 +25,9 @@ public final class WinterDynamic extends JavaPlugin {
         snow = new SnowManager(this, weather);
         cold = new ColdManager(this, weather);
         bars = new BarManager(this, weather);
+        var events = getServer().getPluginManager();
+        events.registerEvents(cold, this);
+        events.registerEvents(snow, this);
         weather.restore();
 
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS,
@@ -32,13 +35,13 @@ public final class WinterDynamic extends JavaPlugin {
 
         // 1 тик = 50 мс. Шаг снега каждые 5 тиков, секундные события каждые 20 тиков.
         Bukkit.getScheduler().runTaskTimer(this, this::tick, 1L, 1L);
-        getLogger().info("WinterDynamic v1 загружен");
+        getLogger().info("WinterDynamic 2.0 загружен");
     }
 
     @Override
     public void onDisable() {
         if (bars != null) bars.hideAll();
-        if (weather != null) weather.shutdown();
+        if (weather != null && weather.getWorld() != null) weather.shutdown();
     }
 
     private void tick() {

@@ -1,5 +1,18 @@
 # Мир, в котором работает погода и снег
-world: world
+world: auto
+difficulty: normal # easy, normal, hard, hardcore
+winter-area: snowy_biomes # all_biomes
+
+features:
+  dynamic-weather: true
+  temperature: true
+  wind: true
+  snow-accumulation: true
+  footprints: true
+  indoor-heating: true
+  freezing-water: true
+  atmospheric-effects: true
+  rare-events: true
 
 snow:
   # Максимум слоёв снега в одном блоке (1-8)
@@ -36,28 +49,16 @@ events:
   # Время до старта события с прогнозом: случайно между min и max (сек)
   start-delay-min-seconds: 180
   start-delay-max-seconds: 1200
-  random-enabled: true
-  random-interval-seconds: 1200
-  random-chance-percent: 35
-  # Какие события могут выпасть случайно: SNOWFALL, THAW, BLIZZARD
-  random-pool:
-    - SNOWFALL
-    - THAW
-    - BLIZZARD
 
 cold:
-  # Холод во время снежной бури
-  enabled: true
-  only-blizzard: true
-  outdoor-radius: 5
   room-heat-radius: 12
   room-wall-ray: 10
   slowness-with-few-pieces: true
 
 chat:
   # Префикс [SMS] перед сообщениями (меняется командой /winter sms on|off)
-  sms-prefix: true
+  sms-prefix: false
 
 bossbar:
   # Полоса с отсчётом до события и во время него (вместе с чатом)
-  enabled: true
+  enabled: false

@@ -7,10 +7,8 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.type.Snow;
 import org.bukkit.entity.Player;
-import org.bukkit.Tag;
 
 import java.util.EnumSet;
-import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -18,29 +16,20 @@ import java.util.concurrent.ThreadLocalRandom;
  * Снег: случайные колонки вокруг игроков, снег у заборов и стен, заносы в бурю, оттепель.
  * Трубы удалены.
  */
-public final class SnowManager {
+public final class SnowManager implements org.bukkit.event.Listener {
+    private final org.bukkit.NamespacedKey ledger;
+    private static final org.bukkit.persistence.PersistentDataType<int[], int[]> INTS =
+            org.bukkit.persistence.PersistentDataType.INTEGER_ARRAY;
+    private final boolean all, snowEnabled, tracks, ice;
+    private final Set<Long> visited = new java.util.HashSet<>();
+    private final java.util.Map<Long, Long> paths = new java.util.HashMap<>();
+    private long step;
 
-    private static final Set<Material> NO_SNOW_BASE = EnumSet.of(
-            Material.ICE, Material.PACKED_ICE, Material.BLUE_ICE, Material.FROSTED_ICE,
-            Material.BARRIER, Material.POWDER_SNOW, Material.CACTUS, Material.MAGMA_BLOCK,
-            Material.CAMPFIRE, Material.SOUL_CAMPFIRE, Material.CAULDRON, Material.HOPPER,
-            Material.CHEST, Material.ENDER_CHEST, Material.TRAPPED_CHEST, Material.END_ROD,
-            Material.LIGHTNING_ROD, Material.LANTERN, Material.SOUL_LANTERN, Material.BELL,
-            Material.SCAFFOLDING, Material.LADDER, Material.VINE, Material.COMPOSTER,
-            Material.LECTERN, Material.ENCHANTING_TABLE, Material.BREWING_STAND,
-            Material.FARMLAND, Material.DIRT_PATH, Material.GLASS_PANE, Material.IRON_BARS,
-            Material.IRON_CHAIN, Material.FLOWER_POT, Material.CONDUIT, Material.GRINDSTONE,
-            Material.STONECUTTER, Material.CAKE, Material.DAYLIGHT_DETECTOR, Material.COMPARATOR,
-            Material.REPEATER, Material.REDSTONE_WIRE, Material.LEVER, Material.WATER, Material.LAVA
-    );
-
-    private static final List<Tag<Material>> NO_SNOW_BASE_TAGS = List.of(
-            Tag.FENCES, Tag.FENCE_GATES, Tag.WALLS, Tag.STAIRS, Tag.SLABS, Tag.TRAPDOORS,
-            Tag.DOORS, Tag.RAILS, Tag.BUTTONS, Tag.PRESSURE_PLATES, Tag.SIGNS, Tag.BEDS,
-            Tag.CANDLES, Tag.WOOL_CARPETS, Tag.FLOWERS, Tag.SAPLINGS
-    );
-
-    private final WinterDynamic plugin;
+    // Conservative allowlist keeps roofs, redstone, plants and cultivated soil out of the scatter pass.
+    private static final Set<Material> GROUND = EnumSet.of(
+            Material.GRASS_BLOCK, Material.DIRT, Material.COARSE_DIRT, Material.PODZOL,
+            Material.STONE, Material.GRAVEL, Material.SAND, Material.MOSS_BLOCK,
+            Material.ANDESITE, Material.DIORITE, Material.GRANITE, Material.CLAY);
     private final WeatherManager weather;
     private final Set<String> snowyBiomes;
 
@@ -52,9 +41,13 @@ public final class SnowManager {
     private final int thawColumns;
 
     SnowManager(WinterDynamic plugin, WeatherManager weather) {
-        this.plugin = plugin;
+        ledger = new org.bukkit.NamespacedKey(plugin, "snow_v2");
         this.weather = weather;
         var cfg = plugin.getConfig();
+        all = "all_biomes".equals(cfg.getString("winter-area"));
+        snowEnabled = cfg.getBoolean("features.snow-accumulation", true);
+        tracks = cfg.getBoolean("features.footprints", true);
+        ice = cfg.getBoolean("features.freezing-water", true);
         this.snowyBiomes = Set.copyOf(cfg.getStringList("snow.snowy-biomes"));
         this.normalRadius = cfg.getInt("snow.normal.radius", 24);
         this.normalColumns = cfg.getInt("snow.normal.columns", 14);
@@ -64,146 +57,126 @@ public final class SnowManager {
         this.thawColumns = cfg.getInt("snow.thaw.columns", 14);
     }
 
-    /** Вызывается каждые 5 тиков. */
+    boolean winter(Location l) {
+        return all || snowyBiomes.contains(l.getBlock().getBiome().getKey().getKey());
+    }
+
     public void step() {
-        WeatherManager.Mode mode = weather.getMode();
-        WeatherManager.Event event = weather.getActive();
-        World world = weather.getWorld();
-
-        for (Player p : world.getPlayers()) {
+        step++;
+        visited.clear();
+        if (step % 120 == 0) paths.values().removeIf(until -> until < step);
+        World w = weather.getWorld();
+        boolean storm = weather.getMode() == WeatherManager.Mode.BLIZZARD;
+        boolean falling = storm || weather.getMode() == WeatherManager.Mode.SNOW;
+        boolean thaw = weather.air() > 0;
+        boolean heavy = storm || weather.getActive() == WeatherManager.Event.SNOWFALL
+                || (falling && weather.climate.humidity > 92);
+        int radius = thaw ? thawRadius : heavy ? bigRadius : normalRadius;
+        int count = thaw ? thawColumns : heavy ? bigColumns : normalColumns;
+        var rng = ThreadLocalRandom.current();
+        for (Player p : w.getPlayers()) {
+            if (p.getGameMode() == org.bukkit.GameMode.SPECTATOR) continue;
             Location c = p.getLocation();
-            if (event == WeatherManager.Event.THAW) {
-                scatter(world, c, thawRadius, thawColumns, Action.THAW, false);
-            } else if (mode == WeatherManager.Mode.SNOW && event != WeatherManager.Event.SNOWFALL) {
-                scatter(world, c, normalRadius, normalColumns, Action.SNOW, false);
-            } else if ((mode == WeatherManager.Mode.SNOW && event == WeatherManager.Event.SNOWFALL)) {
-                scatter(world, c, bigRadius, bigColumns, Action.SNOW, false);
-            } else if (mode == WeatherManager.Mode.BLIZZARD) {
-                scatter(world, c, bigRadius, bigColumns, Action.SNOW, true);
-            }
-        }
-    }
-
-    private enum Action { SNOW, THAW }
-
-    private void scatter(World world, Location c, int radius, int columns, Action action, boolean blizzard) {
-        var rnd = ThreadLocalRandom.current();
-        int cx = c.getBlockX();
-        int cz = c.getBlockZ();
-        for (int i = 0; i < columns; i++) {
-            int x = cx + rnd.nextInt(-radius, radius + 1);
-            int z = cz + rnd.nextInt(-radius, radius + 1);
-            // работаем только с уже загруженными чанками
-            if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
-
-            if (action == Action.THAW) {
-                thawColumn(world, x, z);
-            } else {
-                placeColumn(world, x, z, blizzard);
-            }
-        }
-    }
-
-    // ---------- укладка снега ----------
-
-    private void placeColumn(World w, int x, int z, boolean blizzard) {
-        int y = surface(w, x, z) + 1;
-        Material below = w.getBlockAt(x, y - 1, z).getType();
-
-        // у забора или стены снег ложится вокруг, толще, чем в поле
-        if (Tag.FENCES.isTagged(below) || Tag.WALLS.isTagged(below)) {
-            int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-            for (int[] d : dirs) {
-                placeCore(w, x + d[0], z + d[1]);
-                placeCore(w, x + d[0], z + d[1]);
-            }
-            return;
-        }
-
-        placeCore(w, x, z);
-
-        // в метель у стен и препятствий копится больше снега
-        if (blizzard && (obstructed(w, x + 1, y, z) || obstructed(w, x - 1, y, z)
-                || obstructed(w, x, y, z + 1) || obstructed(w, x, y, z - 1))) {
-            placeCore(w, x, z);
-            placeCore(w, x, z);
-        }
-    }
-
-    private void placeCore(World w, int x, int z) {
-        int y = surface(w, x, z) + 1;
-        if (!isSnowyBiome(w, x, y, z)) return;
-
-        for (int i = 0; i < 8; i++, y++) {
-            Block b = w.getBlockAt(x, y, z);
-            if (b.getType() == Material.SNOW) {
-                Snow s = (Snow) b.getBlockData();
-                if (s.getLayers() < Math.min(weather.getMaxLayers(), s.getMaximumLayers())) {
-                    s.setLayers(s.getLayers() + 1);
-                    b.setBlockData(s);
-                    return;
-                }
-                return; // достигнут предел слоёв: не строим башни выше
-            }
-            if (b.isEmpty() || b.isPassable()) {
-                Material base = w.getBlockAt(x, y - 1, z).getType();
-                if (!isNoSnowBase(base)) {
-                    Snow s = (Snow) Material.SNOW.createBlockData();
-                    s.setLayers(1);
-                    b.setBlockData(s);
+            if (tracks && p.isOnGround() && step % 2 == 0 && !p.isFlying()) {
+                Block feet = c.getBlock();
+                if (feet.getType() != Material.SNOW) feet = feet.getRelative(0,-1,0);
+                if (feet.getType() == Material.SNOW && winter(c)) {
+                    long pos = key(feet.getX(), feet.getZ());
+                    Long until = paths.put(pos, step + 180);
+                    if (until == null || until < step + 172) change(feet, false);
                 }
             }
-            return;
+            for (int i = 0; i < count; i++) {
+                int x = c.getBlockX() + rng.nextInt(-radius, radius+1);
+                int z = c.getBlockZ() + rng.nextInt(-radius, radius+1);
+                if (!w.isChunkLoaded(x >> 4, z >> 4) || !visited.add(key(x,z))) continue;
+                int y = w.getHighestBlockYAt(x,z,HeightMap.WORLD_SURFACE);
+                if (y < w.getMinHeight() || y >= w.getMaxHeight()-1) continue;
+                Block top = w.getBlockAt(x,y,z);
+                if (!winter(top.getLocation())) continue;
+                if (top.getType() == Material.WATER) {
+                    if (ice && weather.air() < -16 && rng.nextInt(8) == 0) freeze(top);
+                    continue;
+                }
+                boolean layer = top.getType() == Material.SNOW;
+                Block b = layer ? top : top.getRelative(0,1,0);
+                if (thaw || b.getLightFromBlocks() >= 11) {
+                    if (layer) change(b,false);
+                    continue;
+                }
+                if (!snowEnabled || !falling || paths.containsKey(key(x,z))) continue;
+                if (!layer && (!b.isEmpty() || !GROUND.contains(top.getType()))) continue;
+                if (!layer && !Material.SNOW.createBlockData().isSupported(b)) continue;
+                int upX = x - weather.climate.dx(), upZ = z - weather.climate.dz();
+                boolean drift = weather.climate.wind >= 6 && w.isChunkLoaded(upX >> 4,upZ >> 4)
+                        && !w.getBlockAt(upX,b.getY(),upZ).isPassable();
+                if (drift || rng.nextDouble() < (storm ? .8 : .45)) change(b,true);
+            }
         }
     }
 
-    // ---------- оттепель ----------
+    private static long key(int x,int z) { return ((long)x << 32) ^ (z & 0xffffffffL); }
 
-    /** Убирает один верхний слой снега в колонке. */
-    private void thawColumn(World w, int x, int z) {
-        int y = surface(w, x, z) + 1;
-        // полный слой снега сам блокирует движение, поэтому он попадает в heightmap
-        if (w.getBlockAt(x, y, z).getType() != Material.SNOW
-                && w.getBlockAt(x, y - 1, z).getType() == Material.SNOW) {
-            y--;
+    // Only open, deep source water at sea level. Frosted ice melts by itself.
+    private void freeze(Block b) {
+        if (b.getY() != b.getWorld().getSeaLevel()-1 || b.getLightFromBlocks() > 8) return;
+        for (int x=-2; x<=2; x++) for (int z=-2; z<=2; z++) {
+            if (!b.getWorld().isChunkLoaded((b.getX()+x)>>4,(b.getZ()+z)>>4)) return;
+            Block n = b.getRelative(x,0,z);
+            if (n.getType()!=Material.WATER || !(n.getBlockData() instanceof org.bukkit.block.data.Levelled l)
+                    || l.getLevel()!=0 || n.getRelative(0,-1,0).getType()!=Material.WATER) return;
         }
-        while (w.getBlockAt(x, y + 1, z).getType() == Material.SNOW) {
-            y++;
+        Block bed = b.getRelative(0,-2,0);
+        for (int drop=0;drop<20 && bed.getType()==Material.WATER;drop++) bed=bed.getRelative(0,-1,0);
+        if (!GROUND.contains(bed.getType())) return;
+        var state = b.getState();
+        state.setType(Material.FROSTED_ICE);
+        if (new org.bukkit.event.block.BlockFormEvent(b,state).callEvent()) state.update(true);
+    }
+
+    private static int index(Block b) { return (b.getX() & 15) | ((b.getZ() & 15) << 4); }
+
+    // Exact height and layer count per column. Unmarked or changed snow belongs to the world.
+    private void change(Block b, boolean add) {
+        int layers = b.getBlockData() instanceof Snow s ? s.getLayers() : 0;
+        if (add && (layers >= weather.getMaxLayers() || (layers == 0 && !b.isEmpty()))) return;
+        if (!add && layers == 0) return;
+        var data = b.getChunk().getPersistentDataContainer();
+        int[] marks = data.getOrDefault(ledger,INTS,new int[256]);
+        int i = index(b);
+        int height = (b.getY() - b.getWorld().getMinHeight()) << 4;
+        if (layers > 0 && marks[i] != (height | layers)) return;
+        int next = layers + (add ? 1 : -1);
+        var state = b.getState();
+        if (next == 0) state.setType(Material.AIR);
+        else {
+            Snow snow = (Snow) Material.SNOW.createBlockData();
+            snow.setLayers(next);
+            state.setBlockData(snow);
         }
-        Block b = w.getBlockAt(x, y, z);
-        if (b.getType() != Material.SNOW) return;
+        org.bukkit.event.block.BlockEvent event = add
+                ? new org.bukkit.event.block.BlockFormEvent(b,state)
+                : new org.bukkit.event.block.BlockFadeEvent(b,state);
+        var original = b.getBlockData();
+        if (!event.callEvent() || !b.getBlockData().equals(original) || !state.update(true, false)) return;
+        marks[i] = next == 0 ? 0 : height | next;
+        data.set(ledger,INTS,marks);
+    }
 
-        Snow s = (Snow) b.getBlockData();
-        if (s.getLayers() <= 1) {
-            b.setType(Material.AIR);
-        } else {
-            s.setLayers(s.getLayers() - 1);
-            b.setBlockData(s);
+    @org.bukkit.event.EventHandler(ignoreCancelled=true,priority=org.bukkit.event.EventPriority.MONITOR)
+    public void place(org.bukkit.event.block.BlockPlaceEvent e) { forget(e.getBlock()); }
+
+    @org.bukkit.event.EventHandler(ignoreCancelled=true,priority=org.bukkit.event.EventPriority.MONITOR)
+    public void breakBlock(org.bukkit.event.block.BlockBreakEvent e) { forget(e.getBlock()); }
+
+    private void forget(Block b) {
+        if (b.getWorld() != weather.getWorld() || b.getType() != Material.SNOW) return;
+        var data = b.getChunk().getPersistentDataContainer();
+        int[] marks = data.get(ledger,INTS);
+        if (marks != null && marks[index(b)] != 0) {
+            marks[index(b)] = 0;
+            data.set(ledger,INTS,marks);
         }
     }
 
-    // ---------- помощники ----------
-
-    private static int surface(World w, int x, int z) {
-        return w.getHighestBlockYAt(x, z, HeightMap.MOTION_BLOCKING);
-    }
-
-    private static boolean obstructed(World w, int x, int y, int z) {
-        Block b = w.getBlockAt(x, y, z);
-        return !b.isEmpty() && !b.isPassable();
-    }
-
-    private boolean isSnowyBiome(World w, int x, int y, int z) {
-        // Biome#getKey возвращает ключ вида minecraft:snowy_plains
-        String key = w.getBiome(x, y, z).getKey().getKey();
-        return snowyBiomes.contains(key);
-    }
-
-    private static boolean isNoSnowBase(Material m) {
-        if (NO_SNOW_BASE.contains(m)) return true;
-        for (Tag<Material> t : NO_SNOW_BASE_TAGS) {
-            if (t.isTagged(m)) return true;
-        }
-        return false;
-    }
 }

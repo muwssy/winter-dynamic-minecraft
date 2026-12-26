@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "dev.winterdynamic"
-version = "1"
+version = "2.0.0"
 
 repositories {
     mavenCentral()
@@ -21,5 +21,12 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.jar {
     archiveBaseName.set("WinterDynamic")
-    archiveVersion.set("v1")
+    archiveVersion.set("2.0.0")
 }
+
+val simulation = tasks.register<JavaExec>("simulation") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass.set("dev.winterdynamic.Simulation")
+}
+tasks.check { dependsOn(simulation) }
+tasks.test { exclude("**/Simulation.class") }
