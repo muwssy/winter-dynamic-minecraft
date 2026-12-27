@@ -22,12 +22,21 @@ public final class SnowManager implements org.bukkit.event.Listener {
     private final Set<Long> visited = new java.util.HashSet<>();
     private final SnowPace pace = new SnowPace();
     private long step;
+    private final java.util.Map<Long,Long> roofAttempts=new java.util.HashMap<>();
 
     // Natural surfaces used for snowfall and shoreline detection.
     static final Set<Material> GROUND = EnumSet.of(
             Material.GRASS_BLOCK, Material.DIRT, Material.COARSE_DIRT, Material.PODZOL,
             Material.STONE, Material.GRAVEL, Material.SAND, Material.MOSS_BLOCK,
             Material.ANDESITE, Material.DIORITE, Material.GRANITE, Material.CLAY);
+    private static final Set<Material> BURIABLE = EnumSet.of(
+            Material.SHORT_GRASS, Material.TALL_GRASS, Material.FERN, Material.LARGE_FERN,
+            Material.WHEAT, Material.CARROTS, Material.POTATOES, Material.BEETROOTS,
+            Material.TORCHFLOWER_CROP, Material.PITCHER_CROP,
+            Material.MELON_STEM, Material.PUMPKIN_STEM,
+            Material.ATTACHED_MELON_STEM, Material.ATTACHED_PUMPKIN_STEM,
+            Material.NETHER_WART, Material.SWEET_BERRY_BUSH);
+
     private final WeatherManager weather;
     private final Set<String> snowyBiomes;
 
@@ -64,7 +73,7 @@ public final class SnowManager implements org.bukkit.event.Listener {
     public void step() {
         step++;
         visited.clear();
-        if (step % 120 == 0) { pace.prune(step); ice.prune(step); }
+        if (step % 120 == 0) { pace.prune(step); ice.prune(step); roofAttempts.values().removeIf(t->t<=step); }
         World w = weather.getWorld();
         boolean storm = weather.getMode() == WeatherManager.Mode.BLIZZARD;
         boolean falling = storm || weather.getMode() == WeatherManager.Mode.SNOW;
@@ -91,9 +100,14 @@ public final class SnowManager implements org.bukkit.event.Listener {
                 }
                 boolean layer = top.getType() == Material.SNOW;
                 if (!layer) syncGrass(top);
-                Block b = layer ? top : top.getRelative(0,1,0);
+                Block b = snowCell(top);
                 if (layer && b.getRelative(0,-1,0).getType()==Material.ICE)
                     ice.visit(b.getRelative(0,-1,0),step);
+                // Existing roof snow can slide independently of accumulation cooldown,
+                // including old/vanilla snow and clear, cold weather.
+                if (layer && snowEnabled && !thaw && b.getLightFromBlocks()<11
+                        && (b.getLightFromBlocks()<8 || !WinterLife.nearFire(b,4))
+                        && tryRoof(b)) continue;
                 if (!pace.ready(key(x,z),step)) continue;
                 boolean heated = b.getLightFromBlocks()>=8 && WinterLife.nearFire(b,4);
                 if (heated) {
@@ -108,7 +122,7 @@ public final class SnowManager implements org.bukkit.event.Listener {
                 double wind = storm && weather.climate.windy ? Math.max(15,weather.climate.wind) : weather.climate.wind;
                 if (layer && shed(b,wind,rng)) continue;
                 if (!falling || rng.nextDouble() >= pace.recovery(key(x,z),step)) continue;
-                if (!layer && (!b.isEmpty() || !base(top))) continue;
+                if (!layer && (!canCover(b.getType()) || !base(b.getRelative(0,-1,0)))) continue;
                 if (!layer && !Material.SNOW.createBlockData().isSupported(b)) continue;
                 int lee = shelter(b,weather.climate.dx(),weather.climate.dz());
                 double chance = storm ? .58 : .32;
@@ -117,7 +131,7 @@ public final class SnowManager implements org.bukkit.event.Listener {
                 boolean onRoof=roof(b.getRelative(0,-1,0).getType());
                 // Leave room on the lower rows for snow arriving from uphill.
                 if (onRoof && uphill(b)) chance *= .35;
-                if (rng.nextDouble()<chance && change(b,true) && onRoof) slideRoof(b);
+                if (rng.nextDouble()<chance && change(b,true) && onRoof) tryRoof(b);
             }
         }
     }
@@ -126,11 +140,41 @@ public final class SnowManager implements org.bukkit.event.Listener {
 
     private static boolean base(Block b) {
         Material m=b.getType();
-        return GROUND.contains(m) || org.bukkit.Tag.LEAVES.isTagged(m) || roof(m);
+        return snowGround(m) || org.bukkit.Tag.LEAVES.isTagged(m) || roof(m);
+    }
+
+    static boolean snowGround(Material m) {
+        return GROUND.contains(m) || m==Material.FARMLAND || m==Material.SOUL_SAND;
+    }
+
+    static boolean canCover(Material m) {
+        return m==Material.AIR || m==Material.CAVE_AIR || m==Material.VOID_AIR || BURIABLE.contains(m);
+    }
+
+    // WORLD_SURFACE includes grass/crops. Aim at their cell rather than at air above them.
+    // For tall vegetation, replace the lower half and remove its matched upper half together.
+    static Block snowCell(Block surface) {
+        if (surface.getType()==Material.SNOW) return surface;
+        if (!BURIABLE.contains(surface.getType())) return surface.getRelative(0,1,0);
+        if (surface.getBlockData() instanceof org.bukkit.block.data.Bisected part
+                && part.getHalf()==org.bukkit.block.data.Bisected.Half.TOP
+                && surface.getY()>surface.getWorld().getMinHeight()) {
+            Block lower=surface.getRelative(0,-1,0);
+            if (lower.getType()==surface.getType() && lower.getBlockData() instanceof org.bukkit.block.data.Bisected b
+                    && b.getHalf()==org.bukkit.block.data.Bisected.Half.BOTTOM) return lower;
+        }
+        return surface;
+    }
+
+    static boolean logRoof(Material m) {
+        String name=m.name();
+        return name.endsWith("_LOG") || name.endsWith("_WOOD") || name.equals("CRIMSON_STEM") || name.equals("WARPED_STEM")
+                || name.equals("STRIPPED_CRIMSON_STEM") || name.equals("STRIPPED_WARPED_STEM")
+                || name.endsWith("_HYPHAE");
     }
 
     private static boolean roof(Material m) {
-        return org.bukkit.Tag.PLANKS.isTagged(m) || org.bukkit.Tag.STAIRS.isTagged(m)
+        return logRoof(m) || org.bukkit.Tag.PLANKS.isTagged(m) || org.bukkit.Tag.STAIRS.isTagged(m)
                 || org.bukkit.Tag.SLABS.isTagged(m) || m==Material.BRICKS || m==Material.STONE_BRICKS
                 || m==Material.COBBLESTONE || m==Material.DEEPSLATE_TILES;
     }
@@ -179,71 +223,65 @@ public final class SnowManager implements org.bukkit.event.Listener {
         return b;
     }
 
-    private Landing downhill(Block last,org.bukkit.block.BlockFace face,boolean first) {
-        World w=last.getWorld();
-        int x=last.getX()+face.getModX(), z=last.getZ()+face.getModZ();
+    // Highest actual surface in this column. Roof transit may be bare stairs/slabs
+    // (snow does not need to be supported there); a ground landing must support snow.
+    private Landing roofSurface(World w,int x,int z,boolean checkReserved) {
         if (!w.isChunkLoaded(x>>4,z>>4)) return null;
         int y=w.getHighestBlockYAt(x,z,HeightMap.WORLD_SURFACE);
         if (y<=w.getMinHeight() || y>=w.getMaxHeight()-1) return null;
         Block surface=w.getBlockAt(x,y,z);
-        int n=surface.getBlockData() instanceof Snow s?s.getLayers():0;
-        Block dest=n==0?surface.getRelative(0,1,0):bottom(surface);
-        int drop=last.getY()-dest.getY();
+        boolean snowy=surface.getType()==Material.SNOW;
+        Block dest=snowy?bottom(surface):snowCell(surface);
         Material support=dest.getRelative(0,-1,0).getType();
-        boolean ground=GROUND.contains(support) || support==Material.SNOW_BLOCK
+        boolean ground=snowGround(support) || support==Material.SNOW_BLOCK
                 || support==Material.PACKED_ICE || support==Material.BLUE_ICE;
-        if (drop<0 || (drop==0 && (first || ground)) || (!ground && !roof(support))
-                || (ground && first && !uphill(last)) || !winter(dest.getLocation())
-                || reserved.contains(dest) || !Material.SNOW.createBlockData().isSupported(dest)) return null;
+        if ((!ground && !roof(support)) || !winter(dest.getLocation())
+                || (checkReserved && reserved.contains(dest))
+                || (!canCover(dest.getType()) && dest.getType()!=Material.SNOW)) return null;
+        if (!ground && !dest.isEmpty() && dest.getType()!=Material.SNOW) return null;
         if (ground) {
-            if (n>0) dest=surface;
-            if (dest.getLightFromBlocks()>=11 || reserved.contains(dest)
-                    || dest.getChunk().getPersistentDataContainer().has(decoration(dest))) return null;
+            if (snowy) dest=surface;
+            if (dest.getLightFromBlocks()>=11 || (checkReserved && reserved.contains(dest))
+                    || (snowy && dest.getChunk().getPersistentDataContainer().has(decoration(dest)))
+                    || !Material.SNOW.createBlockData().isSupported(dest)) return null;
         }
+        int n=dest.getBlockData() instanceof Snow s?s.getLayers():0;
         return new Landing(dest,ground?n:0,ground);
     }
 
-    private java.util.List<Landing> path(Block start, org.bukkit.block.BlockFace face) {
-        var route=new java.util.ArrayList<Landing>();
-        Set<Block> seen=new java.util.HashSet<>();
-        seen.add(start);
-        Block last=start;
-        for (int i=0;i<48;i++) {
-            Landing next=downhill(last,face,i==0);
-            if (i>0 && (next==null || seen.contains(next.block))) {
-                next=null;
-                for (var turn:WinterLife.SIDES) {
-                    if (turn==face.getOppositeFace() || turn==face) continue;
-                    Landing option=downhill(last,turn,false);
-                    if (option!=null && option.block.getY()<last.getY() && !seen.contains(option.block)) {
-                        next=option;
-                        face=turn;
-                        break;
-                    }
-                }
-            }
-            if (next==null || !seen.add(next.block)) break;
-            route.add(next);
-            if (next.ground) return route;
-            last=next.block;
-        }
-        return java.util.List.of();
+    private static RoofRoute.Cell routeCell(Landing l) {
+        return new RoofRoute.Cell(l.block.getX(),l.block.getY(),l.block.getZ(),
+                l.ground?RoofRoute.Kind.GROUND:RoofRoute.Kind.ROOF);
+    }
+
+    private java.util.List<Landing> path(Block start) {
+        World w=start.getWorld();
+        var samples=new java.util.HashMap<Long,Landing>();
+        var origin=new RoofRoute.Cell(start.getX(),start.getY(),start.getZ(),RoofRoute.Kind.ROOF);
+        var cells=RoofRoute.find(origin,(x,z)-> {
+            long k=key(x,z);
+            if(!samples.containsKey(k)) samples.put(k,roofSurface(w,x,z,true));
+            Landing l=samples.get(k);
+            return l==null?null:routeCell(l);
+        });
+        return cells.stream().map(c->samples.get(key(c.x(),c.z()))).toList();
+    }
+
+    private boolean tryRoof(Block snow) {
+        Block b=bottom(snow);
+        if (!(b.getBlockData() instanceof Snow layer) || !RoofRoute.ready(layer.getLayers(),weather.getMaxLayers())
+                || !roof(b.getRelative(0,-1,0).getType())
+                || reserved.contains(b) || rolls.size()>=12
+                || b.getChunk().getPersistentDataContainer().has(decoration(b))) return false;
+        long pos=key(b.getX(),b.getZ());
+        if (roofAttempts.getOrDefault(pos,0L)>step) return false;
+        // The configured snow limit is the only layer threshold; no random early slide.
+        roofAttempts.put(pos,step+40);
+        return slideRoof(b);
     }
 
     private boolean slideRoof(Block b) {
-        b=bottom(b);
-        int limit=weather.getMaxLayers();
-        if (!(b.getBlockData() instanceof Snow s) || s.getLayers()<limit
-                || !roof(b.getRelative(0,-1,0).getType()) || reserved.contains(b) || rolls.size()>=12
-                || b.getChunk().getPersistentDataContainer().has(decoration(b))) return false;
-        java.util.List<Landing> best=java.util.List.of();
-        int score=0, start=ThreadLocalRandom.current().nextInt(4);
-        for (int i=0;i<4;i++) {
-            var route=path(b,WinterLife.SIDES[(start+i)%4]);
-            if (route.isEmpty()) continue;
-            int rank=route.size()*2+(route.getLast().ground?1:0);
-            if (rank>score) { best=route; score=rank; }
-        }
+        var best=path(b);
         if (best.isEmpty()) return false;
         Roll roll=new Roll(b,best);
         if (!roll.take(b)) { roll.restore(); roll.unlock(); return false; }
@@ -270,7 +308,7 @@ public final class SnowManager implements org.bukkit.event.Listener {
         boolean scoop(Block b) {
             if (!(b.getBlockData() instanceof Snow s)) return b.isEmpty();
             Edit from=prepare(b,false,s.getLayers(),8);
-            if (from==null || !from.valid() || !from.state.update(true,false)) return false;
+            if (from==null || !from.commit()) return false;
             finish(from);
             taken.add(from);
             reserved.add(b);
@@ -309,6 +347,8 @@ public final class SnowManager implements org.bukkit.event.Listener {
 
         public void run() {
             Landing next=route.get(index);
+            Landing actual=roofSurface(next.block.getWorld(),next.block.getX(),next.block.getZ(),false);
+            if (actual==null || !actual.block.equals(next.block) || actual.ground!=next.ground) { abort(); return; }
             Location end=next.block.getLocation().add(.5,.15+next.layers/8.0,.5);
             double drop=first.getY()-end.getY();
             int duration=(index==0?7:4)+(int)Math.ceil(Math.sqrt(Math.max(0,drop)*26));
@@ -317,9 +357,13 @@ public final class SnowManager implements org.bukkit.event.Listener {
             double x=drop>2 ? Math.min(1,t/.52) : t<.52 ? 1.48*t : .7696+.2304*f;
             Location p=first.clone().add(dx*x,.8*t*(1-t)-drop*f*f,dz*x);
             int density=Math.clamp(2+amount*2/(rightEdge-leftEdge+1),3,14);
-            for (int lane=leftEdge;lane<=rightEdge;lane++)
-                p.getWorld().spawnParticle(org.bukkit.Particle.SNOWFLAKE,
-                        p.clone().add(lane*dz,0,-lane*dx),density,.22,.11,.22,.025);
+            for (int lane=leftEdge;lane<=rightEdge;lane++) {
+                Location flake=p.clone().add(lane*dz,0,-lane*dx);
+                if (!flake.getWorld().isChunkLoaded(flake.getBlockX()>>4,flake.getBlockZ()>>4)) continue;
+                Block space=flake.getBlock();
+                if (space.isPassable() || space.getType()==Material.SNOW)
+                    p.getWorld().spawnParticle(org.bukkit.Particle.SNOWFLAKE,flake,density,.22,.11,.22,.025);
+            }
             if (tick<duration) return;
             if (++index==route.size()) { land(); return; }
             dx=route.get(index).block.getX()-next.block.getX();
@@ -335,12 +379,13 @@ public final class SnowManager implements org.bukkit.event.Listener {
             int y=w.getHighestBlockYAt(x,z,HeightMap.WORLD_SURFACE);
             if (y<=w.getMinHeight() || y>=w.getMaxHeight()-1) return null;
             Block surface=w.getBlockAt(x,y,z);
-            Block b=surface.getType()==Material.SNOW ? bottom(surface) : surface.getRelative(0,1,0);
+            Block b=surface.getType()==Material.SNOW ? bottom(surface) : snowCell(surface);
             Material m=b.getRelative(0,-1,0).getType();
-            if (Math.abs(b.getY()-groundY)>2 || (!GROUND.contains(m) && m!=Material.SNOW_BLOCK
+            if (Math.abs(b.getY()-groundY)>2 || (!snowGround(m) && m!=Material.SNOW_BLOCK
                     && m!=Material.PACKED_ICE && m!=Material.BLUE_ICE)
                     || reserved.contains(b) || !winter(b.getLocation()) || b.getLightFromBlocks()>=11
                     || b.getChunk().getPersistentDataContainer().has(decoration(b))
+                    || (!canCover(b.getType()) && b.getType()!=Material.SNOW)
                     || !Material.SNOW.createBlockData().isSupported(b)) return null;
             return b;
         }
@@ -353,25 +398,36 @@ public final class SnowManager implements org.bukkit.event.Listener {
             int left=amount;
             // Fill the footprint first. Overflow spreads away from the eaves.
             Set<Integer> blocked=new java.util.HashSet<>();
+            java.util.Map<Integer,Block> previous=new java.util.HashMap<>();
             for (int row=0;row<8 && left>0;row++) {
                 var cells=new java.util.ArrayList<Block>();
+                java.util.Map<Integer,Block> reached=new java.util.HashMap<>();
                 int extra=Math.min(2,row);
-                for (int lane=leftEdge-extra;lane<=rightEdge+extra;lane++) {
+                var lanes=new java.util.ArrayList<Integer>();
+                for(int lane=leftEdge-extra;lane<=rightEdge+extra;lane++) lanes.add(lane);
+                lanes.sort(java.util.Comparator.comparingInt(Math::abs));
+                for (int lane:lanes) {
                     if (blocked.contains(lane)) continue;
                     Block b=landingCell(w,center.getX()+lane*dz+row*dx,
                             center.getZ()-lane*dx+row*dz,groundY);
                     if (b==null) { blocked.add(lane); continue; }
+                    Block back=previous.get(lane);
+                    Block inward=lane==0?null:reached.get(lane-Integer.signum(lane));
+                    // Every new pile column must be reached through an adjacent cell,
+                    // and never jumps upward or across a blocked wall.
+                    boolean connected=row==0 && lane==0;
+                    if(back!=null && b.getY()<=back.getY() && back.getY()-b.getY()<=2) connected=true;
+                    if(inward!=null && b.getY()<=inward.getY() && inward.getY()-b.getY()<=2) connected=true;
+                    if(!connected) { blocked.add(lane);continue; }
+                    reached.put(lane,b);
                     cells.add(b);
                 }
+                previous=reached;
                 int[] before=new int[cells.size()];
                 for (int i=0;i<before.length;i++)
                     before[i]=cells.get(i).getBlockData() instanceof Snow s?s.getLayers():0;
                 int[] after=before.clone();
-                for (int level=1;level<=8 && left>0;level++) {
-                    for (int i=0;i<after.length && left>0;i++) {
-                        if (after[i]<level) { after[i]++; left--; }
-                    }
-                }
+                left=RoofRoute.fill(after,left);
                 for (int i=0;i<after.length;i++) {
                     if (after[i]==before[i]) continue;
                     Edit e=prepare(cells.get(i),true,after[i]-before[i],8);
@@ -382,10 +438,10 @@ public final class SnowManager implements org.bukkit.event.Listener {
             if (left>0) return false;
             int done=0;
             for (Edit e:edits) {
-                if (!e.valid() || !e.state.update(true,false)) {
+                if (!e.commit()) {
                     while (done>0) {
                         Edit old=edits.get(--done);
-                        old.b.setBlockData(old.before,false);
+                        old.rollback();
                     }
                     return false;
                 }
@@ -411,7 +467,12 @@ public final class SnowManager implements org.bukkit.event.Listener {
             restore();
         }
         void restore() {
-            for (Edit e:taken.reversed()) if (e.b.isEmpty() && e.before.isSupported(e.b)) e.b.setBlockData(e.before,false);
+            for (Edit e:taken.reversed()) {
+                if (e.b.isEmpty() && e.before.isSupported(e.b)) e.b.setBlockData(e.before,false);
+                else if (e.before instanceof Snow original)
+                    e.b.getWorld().dropItemNaturally(e.b.getLocation().add(.5,.5,.5),
+                            new org.bukkit.inventory.ItemStack(Material.SNOWBALL,original.getLayers()));
+            }
         }
         void land() {
             release();
@@ -434,7 +495,7 @@ public final class SnowManager implements org.bukkit.event.Listener {
     private boolean shed(Block b,double wind,ThreadLocalRandom rng) {
         Material support=b.getRelative(0,-1,0).getType();
         boolean tree=org.bukkit.Tag.LEAVES.isTagged(support);
-        if (roof(support) || support==Material.SNOW) return slideRoof(b);
+        if (roof(support) || support==Material.SNOW) return false; // handled separately from wind/deposition pace
         if (!tree && wind<10) return false;
         if (rng.nextDouble()>(tree ? .32 : .35)) return false;
         if (b.getChunk().getPersistentDataContainer().has(decoration(b))) return false;
@@ -452,9 +513,10 @@ public final class SnowManager implements org.bukkit.event.Listener {
             int y=w.getHighestBlockYAt(x,z,HeightMap.WORLD_SURFACE);
             if (y<w.getMinHeight() || y>=b.getY() || b.getY()-y>24) continue;
             Block ground=w.getBlockAt(x,y,z);
-            Block dest=ground.getType()==Material.SNOW ? ground : ground.getRelative(0,1,0);
+            Block dest=snowCell(ground);
             if (dest.getY()>=b.getY() || !winter(dest.getLocation()) || dest.getLightFromBlocks()>=11
-                    || !base(dest.getRelative(0,-1,0)) || !Material.SNOW.createBlockData().isSupported(dest)) continue;
+                    || !base(dest.getRelative(0,-1,0)) || (!canCover(dest.getType()) && dest.getType()!=Material.SNOW)
+                    || !Material.SNOW.createBlockData().isSupported(dest)) continue;
             if (rng.nextDouble()>=pace.recovery(key(x,z),step)) continue;
             if (!transfer(b,dest)) continue;
             w.spawnParticle(org.bukkit.Particle.SNOWFLAKE,b.getLocation().add(.5,.2,.5),12,.32,.14,.32,.04);
@@ -488,8 +550,40 @@ public final class SnowManager implements org.bukkit.event.Listener {
         return new org.bukkit.NamespacedKey(plugin,"decor_"+(b.getX()&15)+"_"+b.getY()+"_"+(b.getZ()&15));
     }
 
-    private record Edit(Block b,org.bukkit.block.BlockState state,org.bukkit.block.data.BlockData before,boolean add) {
+    private record Companion(Block b,org.bukkit.block.BlockState state,org.bukkit.block.data.BlockData before) {
         boolean valid() { return b.getBlockData().equals(before); }
+    }
+
+    private record Edit(Block b,org.bukkit.block.BlockState state,org.bukkit.block.data.BlockData before,boolean add,
+                        Companion companion) {
+        boolean valid() { return b.getBlockData().equals(before) && (companion==null || companion.valid()); }
+        boolean commit() {
+            if (!valid() || !state.update(true,false)) return false;
+            if (companion!=null && (!companion.valid() || !companion.state.update(true,false))) {
+                b.setBlockData(before,false);
+                return false;
+            }
+            return true;
+        }
+        void rollback() {
+            b.setBlockData(before,false);
+            if (companion!=null) companion.b.setBlockData(companion.before,false);
+        }
+    }
+
+    // Preflight both halves of a bisected crop/plant, respecting cancellation.
+    private Companion upperHalf(Block b,org.bukkit.block.data.BlockData original) {
+        if (!(original instanceof org.bukkit.block.data.Bisected half)
+                || half.getHalf()!=org.bukkit.block.data.Bisected.Half.BOTTOM
+                || b.getY()+1>=b.getWorld().getMaxHeight()) return null;
+        Block upper=b.getRelative(0,1,0);
+        var before=upper.getBlockData();
+        if (upper.getType()!=b.getType() || !(before instanceof org.bukkit.block.data.Bisected part)
+                || part.getHalf()!=org.bukkit.block.data.Bisected.Half.TOP) return null;
+        var state=upper.getState();
+        state.setType(Material.AIR);
+        var event=new org.bukkit.event.block.BlockFadeEvent(upper,state);
+        return new Companion(upper,event.callEvent() && state.getType()==Material.AIR ? state:null,before);
     }
 
     private Edit prepare(Block b,boolean add) {
@@ -500,9 +594,12 @@ public final class SnowManager implements org.bukkit.event.Listener {
         if (reserved.contains(b)) return null;
         var original=b.getBlockData();
         int layers=original instanceof Snow snow ? snow.getLayers() : 0;
-        if (add && (layers+amount>cap || (layers==0 && !b.isEmpty()))) return null;
+        if (add && (layers+amount>cap || (layers==0 && (!canCover(original.getMaterial())
+                || !Material.SNOW.createBlockData().isSupported(b))))) return null;
         if (!add && layers<amount) return null;
         if (layers>0 && b.getChunk().getPersistentDataContainer().has(decoration(b))) return null;
+        Companion companion=add && layers==0 && BURIABLE.contains(original.getMaterial()) ? upperHalf(b,original):null;
+        if (companion!=null && companion.state==null) return null;
         int next=layers+(add?amount:-amount);
         var state=b.getState();
         if (next==0) state.setType(Material.AIR);
@@ -515,19 +612,19 @@ public final class SnowManager implements org.bukkit.event.Listener {
         org.bukkit.event.block.BlockEvent event=add
                 ? new org.bukkit.event.block.BlockFormEvent(b,state)
                 : new org.bukkit.event.block.BlockFadeEvent(b,state);
-        return event.callEvent() && state.getBlockData().equals(expected) ? new Edit(b,state,original,add) : null;
+        return event.callEvent() && state.getBlockData().equals(expected) ? new Edit(b,state,original,add,companion) : null;
     }
 
     private void finish(Edit edit) {
         Block b=edit.b;
-        if (edit.before.getMaterial().isAir()) b.getChunk().getPersistentDataContainer().remove(decoration(b));
+        if (!(edit.before instanceof Snow)) b.getChunk().getPersistentDataContainer().remove(decoration(b));
         pace.changed(key(b.getX(),b.getZ()),step,edit.add,weather.getMode()==WeatherManager.Mode.BLIZZARD);
         syncGrass(b.getRelative(0,-1,0));
     }
 
     private boolean change(Block b, boolean add) {
         Edit edit=prepare(b,add);
-        if (edit==null || !edit.valid() || !edit.state.update(true,false)) return false;
+        if (edit==null || !edit.commit()) return false;
         finish(edit);
         return true;
     }
@@ -536,9 +633,9 @@ public final class SnowManager implements org.bukkit.event.Listener {
         Edit from=prepare(source,false);
         if (from==null) return false;
         Edit to=prepare(target,true);
-        if (to==null || !from.valid() || !to.valid() || !from.state.update(true,false)) return false;
-        if (!to.state.update(true,false)) {
-            source.setBlockData(from.before,false);
+        if (to==null || !from.valid() || !to.valid() || !from.commit()) return false;
+        if (!to.commit()) {
+            from.rollback();
             return false;
         }
         finish(from);
@@ -555,6 +652,36 @@ public final class SnowManager implements org.bukkit.event.Listener {
                 ground.setBlockData(grass,false);
             }
         }
+    }
+
+    // Vanilla snowfall and random ticks also mutate blocks outside prepare().
+    // Protect vegetation only in this plugin's winter area, never outside the configured world.
+    @org.bukkit.event.EventHandler(ignoreCancelled=true,priority=org.bukkit.event.EventPriority.HIGHEST)
+    public void protectSnowForm(org.bukkit.event.block.BlockFormEvent e) {
+        Block b=e.getBlock();
+        if (b.getWorld()!=weather.getWorld() || !winter(b.getLocation())) return;
+        if (protectFormation(b.getType(),e.getNewState().getType()))
+            e.setCancelled(true);
+    }
+
+    static boolean protectFormation(Material old,Material next) {
+        return next==Material.SNOW && old!=Material.SNOW && !canCover(old);
+    }
+
+    // Thick vanilla snow layers can darken their support enough for a grass block
+    // to turn into dirt while covered. Preserve the surface, not its light level.
+    @org.bukkit.event.EventHandler(ignoreCancelled=true,priority=org.bukkit.event.EventPriority.HIGHEST)
+    public void protectGrassFade(org.bukkit.event.block.BlockFadeEvent e) {
+        Block ground=e.getBlock();
+        if (ground.getWorld()!=weather.getWorld() || !winter(ground.getLocation())
+                || ground.getY()+1>=ground.getWorld().getMaxHeight()) return;
+        if (protectFade(ground.getType(),e.getNewState().getType(),
+                ground.getRelative(0,1,0).getType())) e.setCancelled(true);
+    }
+
+    static boolean protectFade(Material old,Material next,Material cover) {
+        return (old==Material.GRASS_BLOCK || old==Material.MYCELIUM) && next==Material.DIRT
+                && cover==Material.SNOW;
     }
 
     @org.bukkit.event.EventHandler(ignoreCancelled=true,priority=org.bukkit.event.EventPriority.MONITOR)

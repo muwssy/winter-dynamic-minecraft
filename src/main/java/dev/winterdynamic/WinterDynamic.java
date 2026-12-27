@@ -41,7 +41,7 @@ public final class WinterDynamic extends JavaPlugin {
 
         // 1 тик = 50 мс. Шаг снега каждые 5 тиков, секундные события каждые 20 тиков.
         Bukkit.getScheduler().runTaskTimer(this, this::tick, 1L, 1L);
-        getLogger().info("WinterDynamic 2.1.7 загружен");
+        getLogger().info("WinterDynamic 2.1.8 загружен");
     }
 
     @Override

@@ -121,6 +121,47 @@ public final class WeatherManager {
     public boolean isRandomEnabled() { return randomEnabled; }
     public boolean isSmsPrefix() { return smsPrefix; }
 
+    /** Full forecast: queue is authoritative; future climate front choices are estimates. */
+    java.util.List<String> forecast() {
+        var lines = new java.util.ArrayList<String>();
+        lines.add("❄ Прогноз погоды · " + world.getName());
+        lines.add("Сейчас: " + climate.report());
+        if (active != null) {
+            int until = pending != null ? Math.min(activeSec, pendingSec) : activeSec;
+            lines.add("Идёт: " + eventLabel(active) + " · ещё " + BarManager.clock(until)
+                    + (pending != null && pendingSec < activeSec ? " (до следующего события)" : ""));
+        }
+        if (pending != null) {
+            lines.add("Запланировано: " + eventLabel(pending) + " · через " + BarManager.clock(pendingSec)
+                    + " · длительность " + BarManager.clock(durationMinSec) + "–" + BarManager.clock(durationMaxSec));
+        }
+        if (active == null && pending == null) lines.add("Ручных событий в очереди нет.");
+        Mode base = active != null ? prevMode : mode;
+        if (base == Mode.NATURAL && !randomEnabled) lines.add("Ванильная погода: её случайные осадки не прогнозируются плагином.");
+        lines.add("Оценка на ближайшие 30 минут (сценарии автоклимата, не гарантия):");
+        var rows=ClimateForecast.estimate(climate,world.getTime(),clock%10);
+        for (var r : rows) {
+            int t=r.minutes()*60;
+            String forced=null;
+            if (pending != null && t>=pendingSec && t < pendingSec+durationMaxSec) {
+                forced=eventLabel(pending) + (t < pendingSec+durationMinSec-1 ? " (запланировано)" : " (может ещё идти)");
+            } else if (active!=null && t < activeSec && (pending==null || t<pendingSec)) {
+                forced=eventLabel(active)+" (ручное)";
+            } else if (base!=Mode.NATURAL) {
+                forced=switch(base) { case CLEAR -> "Ясно (ручной режим)"; case SNOW -> "Снег (ручной режим)"; case BLIZZARD -> "Метель (ручной режим)"; default -> null; };
+            } else if (!randomEnabled) forced="Осадки ванильные — неизвестно";
+            String conditions = forced!=null ? forced :
+                    "снег "+r.snow()+"%, метель "+r.storm()+"%, оттепель "+r.thaw()+"%";
+            lines.add("+"+r.minutes()+" мин · "+conditions+" · климат ≈ "+r.temperature()+" °C, ветер "+r.wind()+" м/с, влажность "+r.humidity()+"%, "+r.pressure()+" гПа");
+        }
+        lines.add("Ручные события могут изменить температуру и осадки; пропуск ночи меняет оценку. Время — при 20 TPS.");
+        return lines;
+    }
+
+    private static String eventLabel(Event e) {
+        return switch(e) { case SNOWFALL -> "Снегопад"; case BLIZZARD -> "Снежная буря"; case THAW -> "Оттепель"; };
+    }
+
     // ---------- запуск и выключение ----------
 
     /** Вызывается после проверки мира: применяет сохранённую погоду. */

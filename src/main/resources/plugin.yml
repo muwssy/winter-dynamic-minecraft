@@ -1,6 +1,6 @@
 name: WinterDynamic
 softdepend: [AuraSkills]
-version: "2.1.7"
+version: "2.1.8"
 main: dev.winterdynamic.WinterDynamic
 api-version: '26.3'
 description: Снегопад, снежные бури и оттепель с прогнозом погоды.

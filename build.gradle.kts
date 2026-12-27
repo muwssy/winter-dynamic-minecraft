@@ -3,7 +3,7 @@ plugins {
 }
 
 group = "dev.winterdynamic"
-version = "2.1.7"
+version = "2.1.8"
 
 repositories {
     maven("https://api.modrinth.com/maven")
@@ -23,7 +23,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.jar {
     archiveBaseName.set("WinterDynamic")
-    archiveVersion.set("2.1.7")
+    archiveVersion.set("2.1.8")
 }
 
 val simulation = tasks.register<JavaExec>("simulation") {

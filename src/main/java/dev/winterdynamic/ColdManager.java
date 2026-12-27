@@ -189,7 +189,7 @@ public final class ColdManager implements Listener {
         if (measuring) instrument.update(p,r.degrees);
         Sample sample = r.sample;
         double air = r.felt;
-        if (effects && r.outside) atmosphere(p,weather.getMode()==WeatherManager.Mode.BLIZZARD);
+        if (effects && r.outside) atmosphere(p);
         if (!enabled || p.getGameMode()==GameMode.CREATIVE) {
             if (hud!=null && hud.show(p,r.text(),-1,false)) return;
             if (measuring) p.sendActionBar(Component.text(r.text(),NamedTextColor.AQUA));
@@ -255,13 +255,10 @@ public final class ColdManager implements Listener {
         }
     }
 
-    private void atmosphere(Player p,boolean storm) {
+    private void atmosphere(Player p) {
         var eye = p.getEyeLocation();
         Climate c = weather.climate;
-        if (storm || weather.getMode()==WeatherManager.Mode.SNOW) {
-            if (storm && c.whiteout() && !p.hasPotionEffect(PotionEffectType.DARKNESS))
-                p.addPotionEffect(new PotionEffect(PotionEffectType.DARKNESS,60,0,true,false,false));
-        } else if (c.lights() && weather.getMode()==WeatherManager.Mode.CLEAR) {
+        if (c.lights() && weather.getMode()==WeatherManager.Mode.CLEAR) {
             for(int i=-18;i<=18;i++) {
                 var color = org.bukkit.Color.fromRGB(65,200+i*2,185+i*3);
                 p.spawnParticle(Particle.DUST,eye.clone().add(i,15+2*Math.sin(i*.3+clock*.3),-12),

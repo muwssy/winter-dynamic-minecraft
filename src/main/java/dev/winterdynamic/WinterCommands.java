@@ -69,8 +69,9 @@ public final class WinterCommands {
                 .then(Commands.literal("layers").requires(ADMIN_ONLY)
                         .then(Commands.argument("n", IntegerArgumentType.integer(1, 8))
                                 .executes(ctx -> ok(() -> setLayers(ctx, plugin)))))
-                .then(Commands.literal("forecast").requires(ADMIN_ONLY)
-                        .then(Commands.argument("sec", IntegerArgumentType.integer(10, 3600))
+                .then(Commands.literal("forecast")
+                        .executes(ctx -> ok(() -> showForecast(sender(ctx), plugin)))
+                        .then(Commands.argument("sec", IntegerArgumentType.integer(10, 3600)).requires(ADMIN_ONLY)
                                 .executes(ctx -> ok(() -> setForecast(ctx, plugin)))))
                 .then(Commands.literal("sms").requires(ADMIN_ONLY)
                         .then(Commands.argument("state", StringArgumentType.word()).suggests(suggest(ON_OFF))
@@ -79,6 +80,11 @@ public final class WinterCommands {
                         .then(Commands.argument("state", StringArgumentType.word()).suggests(suggest(ON_OFF))
                                 .executes(ctx -> ok(() -> setBossbar(ctx, plugin)))))
                 .build();
+    }
+
+    private static void showForecast(CommandSender s, WinterDynamic plugin) {
+        for (String line : plugin.getWeather().forecast())
+            s.sendMessage(Component.text(line, NamedTextColor.AQUA));
     }
 
     // ---------- обработчики ----------
@@ -167,7 +173,7 @@ public final class WinterCommands {
 
         s.sendMessage(Component.text("━━━━━━━ ", NamedTextColor.DARK_GRAY)
                 .append(Component.text("❄ Winter Dynamic ", NamedTextColor.AQUA))
-                .append(Component.text("v2.1.7", NamedTextColor.GRAY))
+                .append(Component.text("v2.1.8", NamedTextColor.GRAY))
                 .append(Component.text(" ━━━━━━━", NamedTextColor.DARK_GRAY)));
 
         if (s instanceof Player p) {
@@ -177,6 +183,8 @@ public final class WinterCommands {
                     "/winter temp","Показания или рецепт градусника"));
         }
         s.sendMessage(Component.text(w.climate.report(), NamedTextColor.AQUA));
+        s.sendMessage(btn("Прогноз на 30 минут", NamedTextColor.AQUA, "/winter forecast",
+                "Подробный прогноз и запланированные события"));
         s.sendMessage(Component.text("Погода", NamedTextColor.GOLD));
         s.sendMessage(Component.text("  Сейчас: ", NamedTextColor.GRAY)
                 .append(Component.text(w.automatic() ? "Автоклимат" : "Ручной режим",
